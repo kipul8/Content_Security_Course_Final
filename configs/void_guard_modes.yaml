@@ -1,0 +1,91 @@
+# ==============================================================================
+# VOID-Guard 核心算法配置（三档隐形强度 + 多代理身份破坏 + 社交信道 EoT）
+# ==============================================================================
+
+method: "void_guard"
+seed: 42
+
+surrogate:
+  sd_model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
+  blip_model_id: "Salesforce/blip-image-captioning-base"
+  image_size: 512
+  dtype: "float32"
+
+loss_weights:
+  lambda_eua: 10.0
+  lambda_gsc: 1.0
+  lambda_id: 1.0              # Stage 02 按实测梯度 L1 范数标定后更新
+
+id_proxies:
+  enabled: true
+  proxies:
+    ir_se50_arcface:
+      weight: 0.45
+      input_size: 112
+    facenet_vggface2:
+      weight: 0.35
+      input_size: 160
+    clip_vit_b32:
+      weight: 0.20
+      input_size: 224
+
+masking:
+  use_hgpm: true
+  jnd_top_ratio: 0.50
+  use_face_aware_mask: true
+  face_gamma: 0.50            # 人脸框内局部 TD-JND 柔化增益系数 γ ∈ [0.4, 0.7]
+
+modes:
+  light:
+    description: "轻度隐形档：高画质发圈优先（PSNR > 34 dB）"
+    eps: 0.031372549          # 8 / 255
+    step_size: 0.0039215686   # 1 / 255
+    num_steps_eval: 300
+    num_steps_demo: 80
+    tpos_partitions: 4
+    eot:
+      enabled: true
+      num_samples: 2
+      clean_prob: 0.30
+      jpeg_prob: 0.75
+      jpeg_qualities: [80, 85, 90, 95]
+      resize_prob: 0.35
+      resize_scale_range: [0.85, 1.0]
+      blur_prob: 0.25
+      blur_sigma_range: [0.3, 0.5]
+
+  balanced:
+    description: "均衡免疫档（默认）：画质与抗压缩全防最优平衡"
+    eps: 0.0470588235         # 12 / 255
+    step_size: 0.0058823529   # 1.5 / 255
+    num_steps_eval: 300
+    num_steps_demo: 100
+    tpos_partitions: 4
+    eot:
+      enabled: true
+      num_samples: 2
+      clean_prob: 0.25        # 保留 25% 无损原图直通防偏科
+      jpeg_prob: 0.85
+      jpeg_qualities: [70, 75, 80, 85, 90]
+      resize_prob: 0.50
+      resize_scale_range: [0.75, 1.0]
+      blur_prob: 0.40
+      blur_sigma_range: [0.3, 0.8]
+
+  strong:
+    description: "强力抗洗档：抵御重度社交压缩与主动滤波净化"
+    eps: 0.062745098          # 16 / 255
+    step_size: 0.0078431373   # 2 / 255
+    num_steps_eval: 500
+    num_steps_demo: 120
+    tpos_partitions: 4
+    eot:
+      enabled: true
+      num_samples: 2
+      clean_prob: 0.20
+      jpeg_prob: 0.90
+      jpeg_qualities: [60, 65, 70, 75, 80, 85]
+      resize_prob: 0.65
+      resize_scale_range: [0.65, 1.0]
+      blur_prob: 0.50
+      blur_sigma_range: [0.4, 1.0]

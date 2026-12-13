@@ -1,0 +1,17 @@
+# ==============================================================================
+# GitHub CODEOWNERS —— 公共契约与仓库治理文件审核归属
+# 请仓库管理者在 GitHub 建仓后，确认下方用户名与你的 GitHub 账号一致
+# ==============================================================================
+
+# 仓库治理、依赖与提交边界
+/.gitignore                    @kipul8
+/CONTRIBUTING.md               @kipul8
+/requirements.txt              @kipul8
+/.github/                      @kipul8
+
+# 公共接口契约与全局配置（修改须经管理员 Review 防止破坏全队兼容）
+/src/defenses/base.py          @kipul8
+/src/attacks/base.py           @kipul8
+/src/evaluation/base.py        @kipul8
+/src/common/                   @kipul8
+/configs/                      @kipul8

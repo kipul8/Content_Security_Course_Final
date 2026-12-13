@@ -1,0 +1,31 @@
+# ==============================================================================
+# VOID 原版复现基准配置（对齐 USENIX Security 2026 Appendix C 默认设置）
+# ==============================================================================
+
+method: "void"
+seed: 42
+
+surrogate:
+  sd_model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
+  blip_model_id: "Salesforce/blip-image-captioning-base"
+  image_size: 512
+  dtype: "float32"            # 优化阶段统一采用 float32 防止微扰动量化截断
+
+optimization:
+  eps: 0.031372549            # 8 / 255
+  step_size: 0.0039215686     # 1 / 255
+  num_steps: 500              # 论文全量为 1000，评测统一基线可设为 300~500 或 1000
+  lambda_eua: 10.0
+  lambda_gsc: 1.0
+  tpos_partitions: 4
+  timestep_min: 1
+  timestep_max: 1000
+
+masking:
+  use_hgpm: true
+  jnd_top_ratio: 0.50         # Top 50% TD-JND 感知冗余区域
+  use_face_aware_mask: false  # 原版 VOID 不含人脸融合掩膜
+
+modules:
+  use_id_loss: false
+  use_eot: false

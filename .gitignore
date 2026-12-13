@@ -1,0 +1,96 @@
+# ==============================================================================
+# VOID-Guard GitHub 仓库提交边界（.gitignore）
+# 原则：Git 仅追踪源代码、YAML 配置、轻量文档与汇总指标 CSV；
+#       模型权重、数据集图像、批量生成产物、大体积二进制文件严禁入库。
+# ==============================================================================
+
+# --- Python 编译缓存与虚拟环境 ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# --- Jupyter Notebook 临时检查点 ---
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/
+
+# --- 模型权重与大体积二进制检查点（严禁提交） ---
+*.ckpt
+*.safetensors
+*.bin
+*.pth
+*.pt
+*.onnx
+*.h5
+*.pb
+*.tflite
+weights/
+checkpoints/
+models/
+pretrained/
+
+# --- 数据集与实验大体积图像产物（仅保留目录说明与轻量 CSV） ---
+data/*
+!data/README.md
+!data/.gitkeep
+
+outputs/*
+!outputs/README.md
+!outputs/metrics/
+outputs/metrics/*
+!outputs/metrics/.gitkeep
+!outputs/metrics/*.csv
+!outputs/metrics/*.json
+
+# --- 第三方开源代码仓与压缩包（独立拉取，不直接提交源码副本） ---
+third_party/*
+!third_party/README.md
+
+# --- 本地课程参考大文件与多媒体录屏（避免仓库体积膨胀） ---
+*.pdf
+*.pptx
+*.ppt
+*.docx
+*.doc
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.rar
+
+# --- 环境变量、密钥与本地私有配置 ---
+.env
+.env.*
+*.local
+secrets.yaml
+hf_token.txt
+
+# --- 日志与临时文件 ---
+*.log
+logs/
+tmp/
+temp/
+
+# --- 操作系统与 IDE 配置 ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

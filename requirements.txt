@@ -1,0 +1,36 @@
+# ==============================================================================
+# VOID-Guard 核心 Python 依赖清单
+# 说明：请根据运行环境 CUDA 版本预先安装匹配的 torch / torchvision
+# ==============================================================================
+
+# --- 深度学习与扩散模型核心 ---
+torch>=2.1.0
+torchvision>=0.16.0
+diffusers>=0.27.0
+transformers>=4.38.0
+accelerate>=0.27.0
+peft>=0.9.0
+safetensors>=0.4.2
+
+# --- 人脸检测、身份代理与黑盒换脸评测 ---
+facenet-pytorch>=2.5.3
+open_clip_torch>=2.24.0
+insightface>=0.7.3
+onnxruntime-gpu>=1.17.0
+
+# --- 图像质量与防御定量评估 ---
+lpips>=0.1.4
+piq>=0.8.0
+clean-fid>=0.1.35
+scikit-image>=0.22.0
+scipy>=1.11.0
+opencv-python-headless>=4.9.0
+Pillow>=10.0.0
+
+# --- 交互式可视化演示与基础工具 ---
+gradio>=4.20.0
+pyyaml>=6.0.1
+numpy>=1.24.0
+pandas>=2.1.0
+matplotlib>=3.8.0
+tqdm>=4.66.0

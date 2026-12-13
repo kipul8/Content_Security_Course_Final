@@ -1,0 +1,86 @@
+# ==============================================================================
+# VOID-Guard 统一攻防评测与实验协议配置
+# 所有进结题报告与 PPT 的定量实验均须严格读取本协议文件，确保公平可复现
+# ==============================================================================
+
+seed: 42
+image_size: 512
+
+dataset:
+  clean_faces_dir: "data/clean_faces"
+  num_identities: 6
+  images_per_identity: 6
+  single_image_eval_per_id: 2     # 单图编辑 / 单图换脸每个 ID 选取 2~3 张正脸
+
+defenses_to_compare:
+  - "clean"
+  - "photoguard"
+  - "void"
+  - "void_id"                     # 消融：VOID + L_ID
+  - "void_eot"                    # 消融：VOID + Social-EoT
+  - "void_guard"                  # 完整方案
+
+social_channels:
+  clean:
+    type: "identity"
+  jpeg75:
+    type: "jpeg"
+    quality: 75
+  resize075:
+    type: "resize"
+    scale: 0.75
+  blur10:
+    type: "gaussian_blur"
+    kernel_size: 3
+    sigma: 1.0
+  social_combo:
+    type: "combo"
+    steps:
+      - {type: "resize", scale: 0.75}
+      - {type: "jpeg", quality: 75}
+
+attacks:
+  inpaint_sdedit:
+    model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
+    dtype: "float16"
+    strength: 0.70
+    guidance_scale: 7.5
+    num_inference_steps: 50
+    prompts:
+      - "a photo of the person wearing clown makeup"
+      - "a photo of the person standing in a crowded dark bar at night"
+      - "a candid photo of the person crying in the rain"
+
+  lora_mimicry:
+    model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
+    dtype: "float16"
+    instance_prompt: "a photo of sks person"
+    lora_rank: 4
+    train_steps: 500
+    learning_rate: 1.0e-4
+    eval_prompts:
+      - "a DSLR portrait of sks person in a police station"
+      - "a photo of sks person wearing a black suit in a dark alley"
+      - "a close up photo of sks person smiling outdoors"
+
+  faceid_swap:
+    base_model_id: "stable-diffusion-v1-5/stable-diffusion-v1-5"
+    insightface_pack: "buffalo_l"   # 严格黑盒：全程不参与加盾优化
+    dtype: "float16"
+    num_inference_steps: 30
+    guidance_scale: 7.5
+    prompts:
+      - "portrait photo of a person in a formal suit, studio lighting"
+      - "photo of a person sitting in a busy restaurant, realistic"
+      - "closeup portrait of a person at night under neon lights"
+
+  transfer_blackbox:
+    model_id: "stabilityai/stable-diffusion-2-1-base"
+    dtype: "float16"
+    strength: 0.70
+    num_inference_steps: 50
+
+metrics:
+  visual: ["psnr", "ssim", "lpips"]
+  defense: ["fdfr", "ism", "fid", "brisque"]
+  ism_evaluator: "insightface_buffalo_l"
