@@ -39,7 +39,9 @@
 | **模块 C**<br>抗压缩 EoT + 重绘/换脸 + 指标 | `feat/c-*`<br>`exp/c-*` | `src/defenses/eot_transforms.py`<br>`src/evaluation/social_purify.py`<br>`src/attacks/run_inpaint_sdedit.py`<br>`src/attacks/run_faceid_swap.py`<br>`src/evaluation/visual_metrics.py`<br>`src/evaluation/defense_metrics.py` | 继承 `BaseAttackRunner` / `BaseSocialChannel`；向模块 B 暴露 `SocialEoTTransform` |
 | **模块 D**<br>LoRA/迁移 + 绘图 + 演示 + 文档 | `feat/d-*`<br>`docs/d-*` | `src/attacks/run_lora_mimicry.py`<br>`src/attacks/run_transfer_sd21.py`<br>`src/evaluation/plot_figures.py`<br>`src/demo/app_gradio.py` | 继承 `BaseAttackRunner`；Demo 前期支持 Mock 占位，后期无缝接模块 A/B/C |
 
-> **跨模块最小接口约定（模块 B ↔ 模块 C）**：`src/defenses/eot_transforms.py` 暴露 `SocialEoTTransform`，至少支持：
+> **跨模块全接口契约（无需提前讨论，直接照表实现）**：全部类/函数签名、全局枚举取值（`method`/`mode`/`channel`/`attack_type`）、落盘路径、`landmarks.json`、4 张汇总 CSV 列名及 `manifest.json` Schema 均已在 **`工作文档.md` 第 5 节** 一次性锁定，开发时严格对照该节实现。
+>
+> **最关键衔接（模块 B ↔ 模块 C）**：`src/defenses/eot_transforms.py` 暴露 `SocialEoTTransform`，提供：
 > - `apply(self, x: torch.Tensor) -> torch.Tensor`（输入输出均保持 `[B, 3, H, W]`、`float32`、`[0.0, 1.0]`，经 STE 保留梯度）
 > - `sample_batch(self, x: torch.Tensor, num_samples: int = 2) -> list[torch.Tensor]`
 
