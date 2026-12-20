@@ -34,10 +34,10 @@
 
 | 模块编号 | 推荐分支前缀 | 核心负责的新建文件清单 | 核心衔接约定 |
 | :---: | :--- | :--- | :--- |
-| **模块 A**（林俊安）<br>基座复现 + 数据 + 仓库统筹 | `feat/a-*` | `scripts/prepare_dataset.py`<br>`src/defenses/void_wrapper.py`<br>`src/defenses/photoguard_baseline.py` | 继承 `BaseDefense`；产出统一 36 张测试集规则 |
-| **模块 B**（王念晨）<br>身份破坏 + 掩膜 + 总集成 | `feat/b-*` | `src/defenses/face_align_impl.py`<br>`src/defenses/id_loss.py`<br>`src/defenses/jnd_mask.py`<br>`src/defenses/void_guard.py` | 实现 `DifferentiableFaceAligner` 与 `BaseDefense`；通过可选导入调用模块 C 的 `eot_transforms.py` |
-| **模块 C**（范子睿）<br>抗压缩 EoT + 重绘/换脸 + 指标 | `feat/c-*`<br>`exp/c-*` | `src/defenses/eot_transforms.py`<br>`src/evaluation/social_purify.py`<br>`src/attacks/run_inpaint_sdedit.py`<br>`src/attacks/run_faceid_swap.py`<br>`src/evaluation/visual_metrics.py`<br>`src/evaluation/defense_metrics.py` | 继承 `BaseAttackRunner` / `BaseSocialChannel`；向模块 B 暴露 `SocialEoTTransform` |
-| **模块 D**（姚冬晨）<br>LoRA/迁移 + 绘图 + 演示 + 文档 | `feat/d-*`<br>`docs/d-*` | `src/attacks/run_lora_mimicry.py`<br>`src/attacks/run_transfer_sd21.py`<br>`src/evaluation/plot_figures.py`<br>`src/demo/app_gradio.py` | 继承 `BaseAttackRunner`；Demo 前期支持 Mock 占位，后期无缝接模块 A/B/C |
+| **模块 A**<br>基座复现 + 数据 + 仓库统筹 | `feat/a-*` | `scripts/prepare_dataset.py`<br>`src/defenses/void_wrapper.py`<br>`src/defenses/photoguard_baseline.py` | 继承 `BaseDefense`；产出统一 36 张测试集规则 |
+| **模块 B**<br>身份破坏 + 掩膜 + 总集成 | `feat/b-*` | `src/defenses/face_align_impl.py`<br>`src/defenses/id_loss.py`<br>`src/defenses/jnd_mask.py`<br>`src/defenses/void_guard.py` | 实现 `DifferentiableFaceAligner` 与 `BaseDefense`；通过可选导入调用模块 C 的 `eot_transforms.py` |
+| **模块 C**<br>抗压缩 EoT + 重绘/换脸 + 指标 | `feat/c-*`<br>`exp/c-*` | `src/defenses/eot_transforms.py`<br>`src/evaluation/social_purify.py`<br>`src/attacks/run_inpaint_sdedit.py`<br>`src/attacks/run_faceid_swap.py`<br>`src/evaluation/visual_metrics.py`<br>`src/evaluation/defense_metrics.py` | 继承 `BaseAttackRunner` / `BaseSocialChannel`；向模块 B 暴露 `SocialEoTTransform` |
+| **模块 D**<br>LoRA/迁移 + 绘图 + 演示 + 文档 | `feat/d-*`<br>`docs/d-*` | `src/attacks/run_lora_mimicry.py`<br>`src/attacks/run_transfer_sd21.py`<br>`src/evaluation/plot_figures.py`<br>`src/demo/app_gradio.py` | 继承 `BaseAttackRunner`；Demo 前期支持 Mock 占位，后期无缝接模块 A/B/C |
 
 > **跨模块最小接口约定（模块 B ↔ 模块 C）**：`src/defenses/eot_transforms.py` 暴露 `SocialEoTTransform`，至少支持：
 > - `apply(self, x: torch.Tensor) -> torch.Tensor`（输入输出均保持 `[B, 3, H, W]`、`float32`、`[0.0, 1.0]`，经 STE 保留梯度）
