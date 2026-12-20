@@ -1,11 +1,15 @@
 # ==============================================================================
 # GitHub CODEOWNERS —— 公共契约与仓库治理文件审核归属
 # 请仓库管理者在 GitHub 建仓后，确认下方用户名与你的 GitHub 账号一致
+# 注意：GitHub 不允许 PR 作者 Approve 自己的 PR。若仅保留 @kipul8 一人，
+# 网页端分支保护请勿勾选 "Do not allow bypassing"，避免管理员自己提 PR 被锁死；
+# 如需开启强制不可绕过，请在各行空格后补充至少一名队友 GitHub 用户名共同审核。
 # ==============================================================================
 
 # 仓库治理、依赖与提交边界
 /.gitignore                    @kipul8
 /CONTRIBUTING.md               @kipul8
+/AGENTS.md                     @kipul8
 /requirements.txt              @kipul8
 /.github/                      @kipul8
 
@@ -13,5 +17,6 @@
 /src/defenses/base.py          @kipul8
 /src/attacks/base.py           @kipul8
 /src/evaluation/base.py        @kipul8
+/src/*/__init__.py             @kipul8
 /src/common/                   @kipul8
 /configs/                      @kipul8

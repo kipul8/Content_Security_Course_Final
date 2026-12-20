@@ -53,6 +53,21 @@ outputs/metrics/*
 !outputs/metrics/*.csv
 !outputs/metrics/*.json
 
+# 防止在根目录、代码目录或测试目录误提交实验图片
+# （若文档确需少量配图，可统一置于 docs/assets/ 并单独审核提交）
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+src/**/*.png
+src/**/*.jpg
+src/**/*.jpeg
+src/**/*.webp
+tests/**/*.png
+tests/**/*.jpg
+tests/**/*.jpeg
+tests/**/*.webp
+
 # --- 第三方开源代码仓与压缩包（独立拉取，不直接提交源码副本） ---
 third_party/*
 !third_party/README.md

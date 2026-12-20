@@ -41,8 +41,9 @@
 ├── third_party/                  # 第三方基线参考代码挂载目录（不直接提交）
 ├── requirements.txt              # 核心 Python 依赖清单
 ├── CONTRIBUTING.md               # GitHub 分支规范、PR 流程与提交边界说明
+├── AGENTS.md                     # AI 协作必读规范与模块 A/B/C/D 文件边界
 ├── 技术文档.md                    # 系统架构、数学建模、接口契约与实验设计文档
-└── 工作文档.md                    # 阶段里程碑、任务拆解与团队协作执行文档
+└── 工作文档.md                    # 阶段里程碑、均衡四模块分工与协作执行文档
 ```
 
 ---
@@ -79,7 +80,8 @@ python -c "from src.defenses.base import ProtectorConfig; print(ProtectorConfig.
 
 - 📐 **技术设计文档**：[技术文档.md](技术文档.md)（原理公式、架构设计、接口契约、实验矩阵）
 - 📋 **工作执行文档**：[工作文档.md](工作文档.md)（阶段里程碑、任务拆解、贡献台账、风险预案）
-- 🛡️ **GitHub 协作规范**：[CONTRIBUTING.md](CONTRIBUTING.md)（分支策略、提交边界、PR 评审规则）
+- 🛡️ **GitHub 协作规范**：[CONTRIBUTING.md](CONTRIBUTING.md)（分支策略、提交边界、冲突处理、PR 评审规则）
+- 🤖 **AI 协作入口**：[AGENTS.md](AGENTS.md)（模块 A/B/C/D 唯一文件边界与 AI 标准 Git 指令）
 
 ---
 
