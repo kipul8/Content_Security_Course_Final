@@ -11,7 +11,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from statistics import fmean
 
-from src.attacks.c_runtime import build_attack_config
+from src.attacks.c_runtime import SafetyFiltered, SourceFaceMissing, build_attack_config
 from src.common.io_utils import load_yaml, set_seed
 from src.defenses.base import ProtectorConfig
 from src.evaluation.c_io import (
@@ -134,12 +134,21 @@ def _run_batch(runner, cfg, paths, folder, transform, variant, base, method, mod
         "channel": transform.cfg,
         "files": [[str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in source_files],
     }
-    if (
-        all(p.is_file() for p in targets)
-        and marker.exists()
-        and read_json(marker) == stamp
-        and not (folder / f"{prefix}_pending.json").exists()
-    ):
+    pending = folder / f"{prefix}_pending.json"
+    saved = read_json(marker) if marker.is_file() else {}
+    valid = all(saved.get(k) == v for k, v in stamp.items())
+    if pending.exists():
+        progress = read_json(pending)
+        if progress.get("stamp") != stamp:
+            progress = {}
+    elif valid:
+        # 支持旧版无 skipped 字段的记录。缺失的有效图片需要重新生成。
+        progress = {"done": list(range(len(targets))), "skipped": saved.get("skipped", {})}
+    else:
+        progress = {}
+    skipped = progress.get("skipped", {})
+    done = {i for i in progress.get("done", []) if str(i) not in skipped and targets[i].is_file()}
+    if not pending.exists() and valid and len(done) + len(skipped) == len(targets):
         return
     inputs = []
     for p in source_files:
@@ -148,27 +157,43 @@ def _run_batch(runner, cfg, paths, folder, transform, variant, base, method, mod
             img, variant / "purified" / transform.channel_name / method / mode / identity / p.name
         )
         inputs.append(img)
+
     # LoRA 需一次训练复用全部 prompt。单图任务按 prompt 写检查点，种子与批调用一致。
-    pending = folder / f"{prefix}_pending.json"
-    progress = read_json(pending) if pending.exists() else {}
-    done = set(progress.get("done", [])) if progress.get("stamp") == stamp else set()
-    write_json({"stamp": stamp, "done": sorted(done)}, pending)
+    def checkpoint():
+        write_json({"stamp": stamp, "done": sorted(done), "skipped": skipped}, pending)
+
+    checkpoint()
     groups = [list(range(len(targets)))] if lora else [[i] for i in range(len(targets))]
     for indices in groups:
-        if all(i in done and targets[i].is_file() for i in indices):
+        if all(i in done or str(i) in skipped for i in indices):
             continue
         request = replace(
             cfg, prompts=[cfg.prompts[i] for i in indices], seed=cfg.seed + indices[0]
         )
         set_seed(request.seed)
-        results = runner.run(inputs, request)
+        try:
+            results = runner.run(inputs, request)
+        except SafetyFiltered:
+            if lora:
+                raise  # 多提示词训练任务没有单图错误定位信息
+            skipped[str(indices[0])] = "safety_filtered"
+            checkpoint()
+            continue
+        except SourceFaceMissing:
+            if cfg.attack_type != "faceid_swap":
+                raise
+            for i in range(len(targets)):
+                if i not in done:
+                    skipped.setdefault(str(i), "source_face_missing")
+            checkpoint()
+            break
         if len(results) != len(indices):
             raise RuntimeError(f"Expected {len(indices)} outputs, got {len(results)}")
         for im, i in zip(results, indices):
             save_png(im, targets[i])
             done.add(i)
-        write_json({"stamp": stamp, "done": sorted(done)}, pending)
-    write_json(stamp, marker)
+        checkpoint()
+    write_json({**stamp, "skipped": skipped}, marker)
     pending.unlink()
 
 

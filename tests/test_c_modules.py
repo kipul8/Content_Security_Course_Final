@@ -314,3 +314,140 @@ def test_csv_schema_is_frozen():
     doc = (PROTOCOL.parents[1] / "工作文档.md").read_text(encoding="utf8")
     for name, header in HEADERS.items():
         assert f"outputs/metrics/{name}.csv" in doc and header in doc
+
+
+@pytest.mark.parametrize("attack", ["inpaint_sdedit", "faceid_swap"])
+def test_filtered_or_missing_continues_and_resumes(scratch, monkeypatch, attack):
+    root, clean = scratch / "out", scratch / "clean"
+    proto = load_yaml(PROTOCOL)
+    proto["dataset"].update(num_identities=1, images_per_identity=2)
+    for i in (1, 2):
+        save_png(sample(i), clean / f"id_01/img_0{i}.png")
+    folder = root / "attacks" / attack / "clean/clean/default/id_01"
+    # 旧结果不能被更换配置后的新统计误读。
+    save_png(sample(), folder / "img_01_p0.png")
+    runner = swap.FaceIDSwapRunner("cpu") if attack == "faceid_swap" else InpaintSDEditRunner("cpu")
+    calls = []
+
+    class Detector(Faces):
+        def get(self, arr):
+            if np.array_equal(arr[:, :, ::-1], np.asarray(sample(1))):
+                return []
+            return super().get(arr)
+
+    def pipe(**kw):
+        calls.append(kw["prompt"])
+        return SimpleNamespace(images=[sample()], nsfw_content_detected=[len(calls) == 1])
+
+    monkeypatch.setattr(swap, "face_app", lambda *_: Detector())
+    monkeypatch.setattr(runner, "_pipeline", lambda *_: pipe)
+    monkeypatch.setattr(exp, "_runner", lambda *_: runner)
+    for _ in range(2):
+        exp.run_attacks(clean, root, proto, [attack], ["clean"], ["clean"])
+    assert not list(folder.glob("*pending*"))
+    record = json.loads((folder / "img_01_run.json").read_text(encoding="utf8"))
+    missing = attack == "faceid_swap"
+    assert len(calls) == (3 if missing else 6)
+    assert record["skipped"]["0"] == ("source_face_missing" if missing else "safety_filtered")
+    paths = next(iter(dm.attack_groups(root / "attacks").values()))
+    assert len(paths) == len(calls) - 1 and all(p.name != "img_01_p0.png" for p in paths)
+    assert (folder / "img_02_p2.png").is_file()
+
+
+def test_all_skipped_no_fake_scores(scratch, monkeypatch):
+    clean = scratch / "clean"
+    save_png(sample(), clean / "id_01/img_01.png")
+    proto = load_yaml(PROTOCOL)
+    proto["dataset"].update(num_identities=1, single_image_eval_per_id=1)
+    runner = swap.FaceIDSwapRunner("cpu")
+    monkeypatch.setattr(swap, "embedding", lambda *_: None)
+    monkeypatch.setattr(swap, "face_app", lambda *_: Faces())
+    monkeypatch.setattr(exp, "_runner", lambda *_: runner)
+    exp.run_attacks(clean, scratch, proto, ["faceid_swap"], ["clean"], ["clean"])
+    weights = scratch / "attacks/lora_weights/clean/clean/default/id_01"
+    save_png(sample(), weights / "img_01_p0.png")
+    (weights / "img_01_pending.json").write_text("{}")
+    monkeypatch.setattr(dm, "face_app", lambda: pytest.fail("No images to score"))
+    rows = read(dm.evaluate_attack_dir(clean, scratch / "attacks", scratch / "metrics.csv"))
+    assert len(rows) == 1 and rows[0]["num_images"] == "0"
+    assert all(rows[0][k] == "" for k in ("fdfr", "ism_mean", "fid", "brisque"))
+
+
+def test_brisque_bad_values(scratch, monkeypatch):
+    import sys
+
+    fake = SimpleNamespace(brisque=lambda *a, **kw: torch.tensor(float("nan")))
+    monkeypatch.setitem(sys.modules, "piq", fake)
+    assert np.isnan(dm.compute_brisque([sample()]))
+    fake.brisque = lambda *a, **kw: torch.tensor(12.0)
+    assert dm.compute_brisque([sample(), Image.new("RGB", (64, 64))]) == 12
+    clean = scratch / "clean"
+    save_png(sample(), clean / "id_01/img_01.png")
+    folder = scratch / "attacks/inpaint_sdedit/clean/clean/default/id_01"
+    save_png(Image.new("RGB", (64, 64)), folder / "img_01_p0.png")
+    monkeypatch.setattr(dm, "face_app", Faces)
+
+    def score():
+        return read(dm.evaluate_attack_dir(clean, scratch / "attacks", scratch / "main.csv"))[0]
+
+    row = score()
+    assert row["brisque"] == "" and row["fdfr"] == "1.0000"
+    save_png(sample(), folder / "img_01_p1.png")
+    row = score()
+    assert row["brisque"] == "12.0000" and row["fdfr"] == "0.5000"
+    data = json.loads((folder.parent / "_scores.json").read_text(encoding="utf8"))
+    assert data["scores"]["brisque_invalid"] == 1
+
+
+def test_face_app_torch_device(monkeypatch):
+    import sys
+
+    from src.attacks.c_runtime import face_app
+
+    seen = []
+
+    class App:
+        def __init__(self, **kw):
+            self.providers = kw["providers"]
+
+        def prepare(self, **kw):
+            seen.append(kw["ctx_id"])
+
+    monkeypatch.setitem(sys.modules, "insightface.app", SimpleNamespace(FaceAnalysis=App))
+    face_app.cache_clear()
+    try:
+        assert face_app(torch.device("cuda:1")).providers[0][1]["device_id"] == 1
+        assert face_app(torch.device("cpu")).providers == ["CPUExecutionProvider"]
+        assert seen == [1, -1]
+    finally:
+        face_app.cache_clear()
+
+
+def test_filtered_prompt_survives_later_interruption(scratch, monkeypatch):
+    from src.attacks.c_runtime import SafetyFiltered
+
+    clean = scratch / "clean"
+    save_png(sample(), clean / "id_01/img_01.png")
+    proto = load_yaml(PROTOCOL)
+    proto["dataset"].update(num_identities=1, single_image_eval_per_id=1)
+    calls = []
+
+    class Runner:
+        def run(self, images, cfg):
+            calls.append(cfg.seed)
+            if cfg.seed == 42:
+                raise SafetyFiltered("filtered")
+            if len(calls) == 2:
+                raise RuntimeError("device error")
+            return images
+
+    monkeypatch.setattr(exp, "_runner", lambda *_: Runner())
+
+    def run():
+        exp.run_attacks(clean, scratch, proto, ["inpaint_sdedit"], ["clean"], ["clean"])
+
+    with pytest.raises(RuntimeError, match="device error"):
+        run()
+    run()
+    assert calls == [42, 43, 43, 44]
+    assert len(next(iter(dm.attack_groups(scratch / "attacks").values()))) == 2

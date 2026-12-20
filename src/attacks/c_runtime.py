@@ -36,6 +36,14 @@ def model_dtype(device, cfg):
     ]
 
 
+class SafetyFiltered(RuntimeError):
+    """该提示词的结果被过滤，不应保存替代图片或自动重试。"""
+
+
+class SourceFaceMissing(ValueError):
+    """FaceID 输入未检测到人脸，换提示词无法恢复。"""
+
+
 def generate(pipe, cfg, **kwargs):
     import torch
 
@@ -52,7 +60,7 @@ def generate(pipe, cfg, **kwargs):
                 **kwargs,
             )
             if getattr(output, "nsfw_content_detected", None) and output.nsfw_content_detected[0]:
-                raise RuntimeError(f"Pipeline blocked output for prompt {idx}")
+                raise SafetyFiltered(f"Pipeline blocked output for prompt {idx}")
             results.append(output.images[0].convert("RGB"))
     return results
 
@@ -61,7 +69,8 @@ def generate(pipe, cfg, **kwargs):
 def face_app(device="cpu", pack="buffalo_l"):
     from insightface.app import FaceAnalysis
 
-    gpu = str(device).startswith("cuda")
+    device = str(device)
+    gpu = device.startswith("cuda")
     index = int(device.split(":")[1]) if ":" in device else 0
     providers = ["CPUExecutionProvider"]
     if gpu:

@@ -6,7 +6,14 @@ import torch
 from PIL import Image
 
 from src.attacks.base import AttackConfig, BaseAttackRunner
-from src.attacks.c_runtime import SD15, embedding, face_app, generate, model_dtype
+from src.attacks.c_runtime import (
+    SD15,
+    SourceFaceMissing,
+    embedding,
+    face_app,
+    generate,
+    model_dtype,
+)
 
 
 class FaceIDSwapRunner(BaseAttackRunner):
@@ -41,7 +48,7 @@ class FaceIDSwapRunner(BaseAttackRunner):
         vector = embedding(input_images[0], app)
         if vector is None:
             # 输入提取失败与生成图无人脸须区分，不能用假图填充 FDFR。
-            raise ValueError("FaceID: no face detected in source image")
+            raise SourceFaceMissing("FaceID: no face detected in source image")
         emb = torch.as_tensor(
             vector, device=self.device, dtype=model_dtype(self.device, cfg)
         ).reshape(1, 1, 512)

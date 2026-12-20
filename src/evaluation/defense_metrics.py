@@ -68,10 +68,30 @@ def compute_brisque(generated_images: list[Image.Image]) -> float:
 
     if not generated_images:
         raise ValueError("BRISQUE requires generated images")
+    valid = []
     with torch.inference_mode():
-        batch = np.stack([np.asarray(im.convert("RGB")) for im in generated_images])
-        x = torch.from_numpy(batch).permute(0, 3, 1, 2).float() / 255
-        return float(brisque(x, data_range=1.0, reduction="mean").item())
+        for image in generated_images:
+            arr = np.asarray(image.convert("RGB"))
+            if np.all(arr == arr[0, 0]):
+                continue
+            x = torch.from_numpy(arr.copy()).permute(2, 0, 1)[None].float() / 255
+            try:
+                score = float(brisque(x, data_range=1.0, reduction="mean").item())
+            except AssertionError as exc:
+                # piq 对无方差或缺少正负样本的 MSCN 特征会抛断言。
+                if not str(exc).startswith(
+                    (
+                        "Expected image with non zero variance",
+                        "Expected input tensor (pairwise products",
+                        "Expected non-zero left and right variances",
+                    )
+                ):
+                    raise
+                continue
+            if np.isfinite(score):
+                valid.append(score)
+    # 公开接口仍返回 float。分组汇总时将全无效的值写作 JSON null 和 CSV 空格。
+    return fmean(valid) if valid else float("nan")
 
 
 OUTPUT_PATTERN = re.compile(r"(?:(img_\d{2})_p\d+|sample_p\d+_s\d+)\.png")
@@ -79,19 +99,28 @@ OUTPUT_PATTERN = re.compile(r"(?:(img_\d{2})_p\d+|sample_p\d+_s\d+)\.png")
 
 def attack_groups(root):
     """只识别 5.1 中的生成图，不会把 LoRA 权重、可视化图读入。"""
-    pending = next(Path(root).glob("*/*/*/*/id_??/*_pending.json"), None)
-    if pending is not None:
-        raise RuntimeError(f"Resume interrupted generation before scoring: {pending}")
     groups = defaultdict(list)
-    for p in sorted(Path(root).glob("*/*/*/*/id_??/*.png")):
-        if OUTPUT_PATTERN.fullmatch(p.name):
+    # 跳过权重树，包括其中的临时状态和调试图。
+    for folder in sorted(Path(root).glob("*/*/*/*/id_??")):
+        key = folder.relative_to(root).parts[:4]
+        if key[0] == "lora_weights" or not folder.is_dir():
+            continue
+        pending = next(folder.glob("*_pending.json"), None)
+        if pending is not None:
+            raise RuntimeError(f"Resume interrupted generation before scoring: {pending}")
+        records = {p.stem.removesuffix("_run"): read_json(p) for p in folder.glob("*_run.json")}
+        if any(r.get("skipped") for r in records.values()):
+            groups.setdefault(key, [])  # 整组跳过也保留 num_images=0
+        for p in sorted(folder.glob("*.png")):
             match = OUTPUT_PATTERN.fullmatch(p.name)
-            marker = p.with_name((match.group(1) or "sample") + "_run.json")
-            if marker.exists():
-                prompt_index = int(re.search(r"_p(\d+)", p.name).group(1))
-                if prompt_index >= len(read_json(marker)["attack"]["prompts"]):
+            if not match:
+                continue
+            record = records.get(match.group(1) or "sample")
+            if record is not None:
+                idx = int(re.search(r"_p(\d+)", p.name).group(1))
+                if str(idx) in record.get("skipped", {}) or idx >= len(record["attack"]["prompts"]):
                     continue
-            groups[p.relative_to(root).parts[:4]].append(p)
+            groups[key].append(p)
     if not groups:
         raise FileNotFoundError(f"No generated images in {root}")
     return groups
@@ -136,13 +165,16 @@ def _score_group(files, clean, app):
             failed += 1
         else:
             isms.append(fmean(_sim(references[p], vector) for p in refs))
-        quality.append(compute_brisque([image]))
+        score = compute_brisque([image])
+        if np.isfinite(score):
+            quality.append(score)
     return {
         "num_images": len(files),
         "fdfr": failed / len(files),
         "ism_mean": fmean(isms) if isms else None,
         "fid": _subset_fid(references, files),
-        "brisque": fmean(quality),
+        "brisque": fmean(quality) if quality else None,
+        "brisque_invalid": len(files) - len(quality),
     }
 
 
@@ -162,7 +194,17 @@ def evaluate_attack_dir(
         stamp = [[str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in refs + files]
         record = read_json(cache) if cache.is_file() else {}
         if record.get("inputs") != stamp:
-            record = {"inputs": stamp, "scores": _score_group(files, clean, face_app())}
+            if files:
+                scores = _score_group(files, clean, face_app())
+            else:
+                scores = {
+                    "num_images": 0,
+                    "fdfr": None,
+                    "ism_mean": None,
+                    "fid": None,
+                    "brisque": None,
+                }
+            record = {"inputs": stamp, "scores": scores}
             write_json(record, cache)
         attack, channel, method, mode = key
         rows.append(
