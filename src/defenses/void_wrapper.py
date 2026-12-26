@@ -81,16 +81,17 @@ def inspect_official_void_repo(repo_dir: str | Path = "third_party/VOID_official
     }
 
 
-class VOIDWrapper(BaseDefense):
-    """VOID 原版主动免疫封装器（实现 BaseDefense 统一接口契约）。"""
+class VoidDefense(BaseDefense):
+    """VOID 原版主动免疫封装器（实现 BaseDefense 统一接口契约，兼容别名 VOIDWrapper）。"""
 
     name: str = "void"
 
     def __init__(
         self,
+        device: str | torch.device | None = None,
+        void_repo_dir: str | Path = "third_party/VOID_official",
         sd_model_id: str = "stable-diffusion-v1-5/stable-diffusion-v1-5",
         blip_model_id: str = "Salesforce/blip-image-captioning-base",
-        device: str | torch.device | None = None,
         image_size: int = 512,
         eua_reduction: Literal["sum", "mean"] = "sum",
         normalize_loss_terms: bool = True,
@@ -110,6 +111,7 @@ class VOIDWrapper(BaseDefense):
         if eua_reduction not in ("sum", "mean"):
             raise ValueError(f"Unsupported eua_reduction '{eua_reduction}'. Expected 'sum' or 'mean'.")
 
+        self.void_repo_dir = Path(void_repo_dir)
         self.sd_model_id = sd_model_id
         self.blip_model_id = blip_model_id
         self.device = resolve_device(device)
@@ -488,10 +490,12 @@ class VOIDWrapper(BaseDefense):
             },
             meta={
                 "method": self.name,
+                "mode": cfg.mode,
                 "caption": caption,
-                "face_detected": None,
+                "face_detected": bool(extra.get("face_detected", False)),
                 "sd_model_id": sd_model_id,
                 "blip_model_id": blip_model_id,
+                "void_repo_dir": str(self.void_repo_dir),
                 "use_hgpm": use_hgpm,
                 "mask_coverage": mask_coverage,
                 "eua_reduction": eua_reduction,
@@ -502,3 +506,52 @@ class VOIDWrapper(BaseDefense):
                 "config": cfg.to_dict(),
             },
         )
+
+
+# 向后兼容别名
+VOIDWrapper = VoidDefense
+
+
+def _cli_main() -> int:
+    import argparse
+
+    from scripts.run_baseline_defenses import build_default_defense, run_batch_baseline
+
+    parser = argparse.ArgumentParser(description="Batch VOID original baseline defense (Module A).")
+    parser.add_argument("--input-dir", type=Path, default=Path("data/clean_faces"))
+    parser.add_argument("--output-root", type=Path, default=Path("outputs"))
+    parser.add_argument("--config", type=Path, default=Path("configs/void_base.yaml"))
+    parser.add_argument("--mode", choices=["light", "balanced", "strong"], default="light")
+    parser.add_argument("--metrics-csv", type=Path, default=Path("outputs/metrics/visual_metrics_a.csv"))
+    parser.add_argument("--skip-existing", action="store_true", default=True)
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--max-ids", type=int, default=None)
+    parser.add_argument("--num-steps", type=int, default=None)
+    parser.add_argument("--device", type=str, default=None)
+    parser.add_argument("--no-grad-checkpointing", action="store_true")
+    args = parser.parse_args()
+
+    cfg = ProtectorConfig.from_yaml(args.config, mode=args.mode)
+    if args.num_steps is not None:
+        cfg.num_steps = int(args.num_steps)
+
+    run_batch_baseline(
+        methods=["void"],
+        cfg=cfg,
+        input_dir=args.input_dir,
+        output_root=args.output_root,
+        metrics_csv=args.metrics_csv,
+        max_ids=args.max_ids,
+        skip_existing=(not args.overwrite) and args.skip_existing,
+        save_vis=True,
+        defense_factory=lambda m: build_default_defense(
+            m,
+            device=args.device,
+            enable_grad_checkpointing=not args.no_grad_checkpointing,
+        ),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

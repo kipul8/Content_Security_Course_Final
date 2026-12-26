@@ -41,8 +41,8 @@ from src.defenses._baseline_utils import (
     compute_visual_metrics,
 )
 from src.defenses.base import BaseDefense, ProtectionResult, ProtectorConfig
-from src.defenses.photoguard_baseline import PhotoGuardBaseline
-from src.defenses.void_wrapper import VOIDWrapper, inspect_official_void_repo
+from src.defenses.photoguard_baseline import PhotoGuardBaseline, PhotoGuardDefense
+from src.defenses.void_wrapper import VOIDWrapper, VoidDefense, inspect_official_void_repo
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +260,9 @@ def test_photoguard_baseline_reduces_encoder_loss_and_respects_budget() -> None:
     assert max_diff <= cfg.eps + (1.0 / 255.0) + 1e-6
     assert result.metrics["psnr"] > 28.0
     assert result.meta["method"] == "photoguard"
+    assert result.meta["mode"] == "light"
+    assert isinstance(result.meta["face_detected"], bool)
+    assert PhotoGuardDefense is PhotoGuardBaseline
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +318,9 @@ def test_void_wrapper_full_pipeline_and_mask_isolation(sequential_cfg: bool) -> 
     assert result.protected_image.size == (64, 64)
     assert result.perturbation_vis.size == (64, 64)
     assert result.meta["caption"] == "a closeup portrait of a smiling person"
+    assert result.meta["mode"] == "light"
+    assert isinstance(result.meta["face_detected"], bool)
+    assert VoidDefense is VOIDWrapper
     assert result.meta["tpos_updates"] >= 1
     assert result.meta["nonfinite_grad_steps"] == 0
 
@@ -413,7 +419,7 @@ def test_prepare_dataset_folder_and_validate(tmp_path: Path) -> None:
         assert saved_im.size == (512, 512)
         assert saved_im.mode == "RGB"
 
-    cache = load_landmarks_cache(out_dir / "landmarks_cache.json")
+    cache = load_landmarks_cache(out_dir / "landmarks.json")
     assert len(cache) == 6
     assert cache["id_01/img_01.png"].face_detected is True
     assert len(cache["id_01/img_01.png"].landmarks_5pt) == 5
@@ -515,12 +521,14 @@ def test_run_batch_baseline_and_checkpoint_resume(tmp_path: Path) -> None:
     assert len(rows_first) == 4
     assert call_counter == {"photoguard": 2, "void": 2}
     assert (out_root / "protected/void/light/id_01/img_01.png").exists()
-    assert (out_root / "protected/void/light/id_01/img_01_vis10x.png").exists()
+    assert (out_root / "protected/void/light/id_01/img_01_diff10x.png").exists()
     assert (out_root / "protected/photoguard/light/id_01/img_02_meta.json").exists()
     assert metrics_csv.exists()
 
     with open(metrics_csv, "r", encoding="utf-8", newline="") as f:
-        csv_rows = list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == ["method", "mode", "identity_id", "img_name", "psnr", "ssim", "lpips", "elapsed_sec"]
+        csv_rows = list(reader)
     assert len(csv_rows) == 4
 
     # 第二次运行开启 skip_existing=True：不应再次调用 protect()

@@ -37,15 +37,15 @@ from src.defenses._baseline_utils import (
 from src.defenses.base import BaseDefense, ProtectionResult, ProtectorConfig
 
 
-class PhotoGuardBaseline(BaseDefense):
-    """PhotoGuard Encoder Attack 主动免疫对比基线。"""
+class PhotoGuardDefense(BaseDefense):
+    """PhotoGuard Encoder Attack 主动免疫对比基线（兼容别名 PhotoGuardBaseline）。"""
 
     name: str = "photoguard"
 
     def __init__(
         self,
-        sd_model_id: str = "stable-diffusion-v1-5/stable-diffusion-v1-5",
         device: str | torch.device | None = None,
+        sd_model_id: str = "stable-diffusion-v1-5/stable-diffusion-v1-5",
         target_mode: Literal["gray", "zero_latent"] = "gray",
         image_size: int = 512,
         compute_lpips: bool = True,
@@ -237,11 +237,56 @@ class PhotoGuardBaseline(BaseDefense):
             },
             meta={
                 "method": self.name,
+                "mode": cfg.mode,
                 "caption": "",
-                "face_detected": None,
+                "face_detected": bool(cfg.extra.get("face_detected", False)) if isinstance(cfg.extra, dict) else False,
                 "sd_model_id": sd_model_id,
                 "target_mode": target_mode,
                 "nonfinite_grad_steps": nonfinite_grad_steps,
                 "config": cfg.to_dict(),
             },
         )
+
+
+# 向后兼容别名
+PhotoGuardBaseline = PhotoGuardDefense
+
+
+def _cli_main() -> int:
+    import argparse
+
+    from scripts.run_baseline_defenses import build_default_defense, run_batch_baseline
+
+    parser = argparse.ArgumentParser(description="Batch PhotoGuard baseline defense (Module A).")
+    parser.add_argument("--input-dir", type=Path, default=Path("data/clean_faces"))
+    parser.add_argument("--output-root", type=Path, default=Path("outputs"))
+    parser.add_argument("--config", type=Path, default=Path("configs/void_base.yaml"))
+    parser.add_argument("--mode", choices=["light", "balanced", "strong"], default="light")
+    parser.add_argument("--metrics-csv", type=Path, default=Path("outputs/metrics/visual_metrics_a.csv"))
+    parser.add_argument("--skip-existing", action="store_true", default=True)
+    parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--max-ids", type=int, default=None)
+    parser.add_argument("--num-steps", type=int, default=None)
+    parser.add_argument("--device", type=str, default=None)
+    args = parser.parse_args()
+
+    cfg = ProtectorConfig.from_yaml(args.config, mode=args.mode)
+    if args.num_steps is not None:
+        cfg.num_steps = int(args.num_steps)
+
+    run_batch_baseline(
+        methods=["photoguard"],
+        cfg=cfg,
+        input_dir=args.input_dir,
+        output_root=args.output_root,
+        metrics_csv=args.metrics_csv,
+        max_ids=args.max_ids,
+        skip_existing=(not args.overwrite) and args.skip_existing,
+        save_vis=True,
+        defense_factory=lambda m: build_default_defense(m, device=args.device),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

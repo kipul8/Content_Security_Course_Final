@@ -458,7 +458,7 @@ def validate_clean_faces_dir(
     }
 
     if write_cache and total_images > 0:
-        save_landmarks_cache(output_dir / "landmarks_cache.json", landmarks)
+        save_landmarks_cache(output_dir / "landmarks.json", landmarks)
         with open(output_dir / "manifest.json", "w", encoding="utf-8") as f:
             json.dump(summary, f, ensure_ascii=False, indent=2)
 
@@ -595,7 +595,7 @@ def build_clean_faces_dataset(
                 }
             )
 
-    save_landmarks_cache(output_dir / "landmarks_cache.json", landmarks_cache)
+    save_landmarks_cache(output_dir / "landmarks.json", landmarks_cache)
     total_images = len(manifest_records)
     detected_images = sum(1 for m in landmarks_cache.values() if m.face_detected)
     manifest = {
@@ -625,11 +625,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--source-type",
         choices=["folder", "celeba_hq", "validate"],
-        required=True,
-        help="Input layout: 'folder' (per-ID subdirs), 'celeba_hq' (flat dir + identity map), or 'validate'.",
+        default="folder",
+        help="Input layout: 'folder' (default), 'celeba_hq' (flat dir + identity map), or 'validate'.",
     )
     parser.add_argument(
         "--source-dir",
+        "--raw-dir",
+        dest="source_dir",
         type=Path,
         default=None,
         help="Path to raw source dataset directory (required for folder / celeba_hq).",
@@ -642,13 +644,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--output-dir",
+        "--out-dir",
+        dest="output_dir",
         type=Path,
         default=Path("data/clean_faces"),
         help="Target clean_faces directory (default: data/clean_faces).",
     )
     parser.add_argument("--num-ids", type=int, default=6, help="Number of identities to select (default: 6; fallback: 4).")
-    parser.add_argument("--images-per-id", type=int, default=6, help="Images per identity (default: 6).")
-    parser.add_argument("--image-size", type=int, default=512, help="Output square PNG resolution (default: 512).")
+    parser.add_argument(
+        "--images-per-id",
+        "--imgs-per-id",
+        dest="images_per_id",
+        type=int,
+        default=6,
+        help="Images per identity (default: 6).",
+    )
+    parser.add_argument(
+        "--image-size",
+        "--size",
+        dest="image_size",
+        type=int,
+        default=512,
+        help="Output square PNG resolution (default: 512).",
+    )
     parser.add_argument(
         "--crop-mode",
         choices=["face_centered", "center_square"],

@@ -34,24 +34,19 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.common.io_utils import build_protected_path, ensure_dir
 from src.defenses.base import BaseDefense, ProtectorConfig
-from src.defenses.photoguard_baseline import PhotoGuardBaseline
-from src.defenses.void_wrapper import VOIDWrapper
+from src.defenses.photoguard_baseline import PhotoGuardDefense
+from src.defenses.void_wrapper import VoidDefense
 
+# 严格对齐 工作文档.md §5.4 visual_metrics.csv 固定表头列名
 CSV_COLUMNS = [
     "method",
     "mode",
     "identity_id",
-    "image_name",
-    "eps",
-    "step_size",
-    "num_steps",
+    "img_name",
     "psnr",
     "ssim",
     "lpips",
     "elapsed_sec",
-    "linf_actual",
-    "caption",
-    "protected_path",
 ]
 
 
@@ -94,8 +89,21 @@ def _sanitize_for_json(obj: Any) -> Any:
     return obj
 
 
+def _fmt4(val: Any) -> str:
+    """按 §5.4 契约将浮点数格式化为 4 位小数；非法值返回空串。"""
+    if val is None or val == "":
+        return ""
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return ""
+    if math.isnan(f) or math.isinf(f):
+        return ""
+    return f"{f:.4f}"
+
+
 def _write_metrics_csv(csv_path: Path, rows: list[dict[str, Any]]) -> None:
-    """将汇总指标按固定列顺序写入 CSV（支持按 (method, mode, identity_id, image_name) 去重更新）。"""
+    """将汇总指标按 §5.4 固定列顺序写入 CSV（按 (method, mode, identity_id, img_name) 去重更新）。"""
     ensure_dir(csv_path.parent)
     merged: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
@@ -103,22 +111,42 @@ def _write_metrics_csv(csv_path: Path, rows: list[dict[str, Any]]) -> None:
         with open(csv_path, "r", encoding="utf-8", newline="") as f:
             reader = csv.DictReader(f)
             for existing in reader:
+                img_key = existing.get("img_name") or existing.get("image_name", "")
                 key = (
                     existing.get("method", ""),
                     existing.get("mode", ""),
                     existing.get("identity_id", ""),
-                    existing.get("image_name", ""),
+                    img_key,
                 )
-                merged[key] = existing
+                merged[key] = {
+                    "method": existing.get("method", ""),
+                    "mode": existing.get("mode", ""),
+                    "identity_id": existing.get("identity_id", ""),
+                    "img_name": img_key,
+                    "psnr": _fmt4(existing.get("psnr")),
+                    "ssim": _fmt4(existing.get("ssim")),
+                    "lpips": _fmt4(existing.get("lpips")),
+                    "elapsed_sec": _fmt4(existing.get("elapsed_sec")),
+                }
 
     for row in rows:
+        img_key = str(row.get("img_name") or row.get("image_name", ""))
         key = (
             str(row["method"]),
             str(row["mode"]),
             str(row["identity_id"]),
-            str(row["image_name"]),
+            img_key,
         )
-        merged[key] = row
+        merged[key] = {
+            "method": str(row["method"]),
+            "mode": str(row["mode"]),
+            "identity_id": str(row["identity_id"]),
+            "img_name": img_key,
+            "psnr": _fmt4(row.get("psnr")),
+            "ssim": _fmt4(row.get("ssim")),
+            "lpips": _fmt4(row.get("lpips")),
+            "elapsed_sec": _fmt4(row.get("elapsed_sec")),
+        }
 
     with open(csv_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
@@ -137,13 +165,13 @@ def build_default_defense(
 ) -> BaseDefense:
     """实例化模块 A 负责的默认防御对象。"""
     if method == "photoguard":
-        return PhotoGuardBaseline(
+        return PhotoGuardDefense(
             device=device,
             cache_dir=cache_dir,
             compute_lpips=compute_lpips,
         )
     if method == "void":
-        return VOIDWrapper(
+        return VoidDefense(
             device=device,
             cache_dir=cache_dir,
             compute_lpips=compute_lpips,
@@ -190,7 +218,7 @@ def run_batch_baseline(
                 identity_id=identity_id,
                 image_name=img_path.name,
             )
-            vis_png = out_png.with_name(f"{out_png.stem}_vis10x.png")
+            vis_png = out_png.with_name(f"{out_png.stem}_diff10x.png")
             meta_json = out_png.with_name(f"{out_png.stem}_meta.json")
 
             if skip_existing and out_png.exists():
@@ -198,23 +226,16 @@ def run_batch_baseline(
                     try:
                         saved = json.loads(meta_json.read_text(encoding="utf-8"))
                         m = saved.get("metrics", {})
-                        meta = saved.get("meta", {})
                         all_rows.append(
                             {
                                 "method": method,
                                 "mode": cfg.mode,
                                 "identity_id": identity_id,
-                                "image_name": img_path.name,
-                                "eps": cfg.eps,
-                                "step_size": cfg.step_size,
-                                "num_steps": cfg.num_steps,
+                                "img_name": img_path.name,
                                 "psnr": m.get("psnr", ""),
                                 "ssim": m.get("ssim", ""),
                                 "lpips": m.get("lpips", ""),
                                 "elapsed_sec": m.get("elapsed_sec", ""),
-                                "linf_actual": m.get("linf_actual", ""),
-                                "caption": meta.get("caption", ""),
-                                "protected_path": str(out_png),
                             }
                         )
                     except Exception:
@@ -231,8 +252,8 @@ def run_batch_baseline(
                 result.perturbation_vis.save(vis_png, format="PNG")
 
             meta_payload = {
-                "source_image": str(img_path),
-                "protected_image": str(out_png),
+                "source_image": f"data/clean_faces/{identity_id}/{img_path.name}",
+                "protected_image": f"outputs/protected/{method}/{cfg.mode}/{identity_id}/{out_png.name}",
                 "metrics": _sanitize_for_json(result.metrics),
                 "meta": _sanitize_for_json(result.meta),
             }
@@ -241,22 +262,15 @@ def run_batch_baseline(
                 encoding="utf-8",
             )
 
-            rel_protected = f"outputs/protected/{method}/{cfg.mode}/{identity_id}/{out_png.name}"
             row = {
                 "method": method,
                 "mode": cfg.mode,
                 "identity_id": identity_id,
-                "image_name": img_path.name,
-                "eps": round(float(cfg.eps), 6),
-                "step_size": round(float(cfg.step_size), 6),
-                "num_steps": int(cfg.num_steps),
+                "img_name": img_path.name,
                 "psnr": _sanitize_for_json(result.metrics.get("psnr")),
                 "ssim": _sanitize_for_json(result.metrics.get("ssim")),
                 "lpips": _sanitize_for_json(result.metrics.get("lpips")),
                 "elapsed_sec": _sanitize_for_json(result.metrics.get("elapsed_sec")),
-                "linf_actual": _sanitize_for_json(result.metrics.get("linf_actual")),
-                "caption": result.meta.get("caption", ""),
-                "protected_path": rel_protected,
             }
             all_rows.append(row)
 
@@ -306,7 +320,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--metrics-csv",
         type=Path,
-        default=Path("outputs/metrics/baseline_visual_metrics.csv"),
+        default=Path("outputs/metrics/visual_metrics_a.csv"),
     )
     parser.add_argument("--max-ids", type=int, default=None, help="Limit number of IDs (e.g. 1 for T1.4 smoke test).")
     parser.add_argument("--max-images-per-id", type=int, default=None, help="Limit images per ID.")
