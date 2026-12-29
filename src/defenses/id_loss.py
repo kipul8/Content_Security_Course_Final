@@ -13,6 +13,7 @@ from torch.nn import functional as F
 
 from src.common.face_align import DifferentiableFaceAligner, FaceBoxMeta
 from src.defenses.face_align_impl import MTCNNFaceAligner
+from src.defenses.guard_weights import ASSETS, verify, weight_path
 
 _DEFAULTS = {
     "ir_se50_arcface": (0.45, 112),
@@ -79,13 +80,15 @@ def _ir_se50():
 
 
 def _load_proxy(name, spec):
+    path = Path(spec["weights_path"]) if spec.get("weights_path") else weight_path(name)
+    if (spec.get("weights_path") or os.getenv(ASSETS[name].variable)) and not path.is_file():
+        raise FileNotFoundError(path)
+    if path.is_file() and not spec.get("weights_path") and path.suffix != ".safetensors":
+        verify(path, ASSETS[name])
     if name == "ir_se50_arcface":
-        path = Path(
-            spec.get("weights_path") or os.getenv("VOID_IRSE50_WEIGHTS", "weights/model_ir_se50.pth")
-        )
         if not path.is_file():
             raise FileNotFoundError(
-                f"IR-SE50 权重缺失: {path}。请设置 VOID_IRSE50_WEIGHTS，不能用随机权重代替。"
+                f"IR-SE50 权重缺失: {path}。请运行 python -m src.defenses.guard_weights --all。"
             )
         if path.suffix == ".safetensors":
             from safetensors.torch import load_file
@@ -100,8 +103,24 @@ def _load_proxy(name, spec):
     if name == "facenet_vggface2":
         from facenet_pytorch import InceptionResnetV1
 
-        return InceptionResnetV1(pretrained="vggface2")
-    from transformers import CLIPVisionModelWithProjection
+        if not path.is_file():
+            return InceptionResnetV1(pretrained="vggface2")
+        model = InceptionResnetV1(pretrained=None)
+        model.logits = nn.Linear(512, 8631)  # 权重含分类头，forward 默认只返回嵌入
+        model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True), strict=True)
+        return model
+    from transformers import CLIPVisionConfig, CLIPVisionModelWithProjection
+
+    if path.is_file() and not spec.get("model_id"):
+        # 官方 ViT-B/32 的完整 CLIP 权重含文本塔。仅严格加载视觉塔和投影层。
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        vision = {
+            k: v for k, v in state.items() if k.startswith(("vision_model.", "visual_projection."))
+        }
+        vision.pop("vision_model.embeddings.position_ids", None)  # 旧版持久化的位置编号
+        model = CLIPVisionModelWithProjection(CLIPVisionConfig(patch_size=32, image_size=224))
+        model.load_state_dict(vision, strict=True)
+        return model
 
     return CLIPVisionModelWithProjection.from_pretrained(
         spec.get("model_id", "openai/clip-vit-base-patch32")

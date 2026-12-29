@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -75,12 +76,21 @@ def _visual(clean, protected, compute_lpips):
     }
 
 
+def _gradient_terms(eua, gsc, similarity, normalize):
+    """与模块 A 的梯度归一化一致；不要对可过零的 ID 余弦做相对归一化。"""
+    if normalize:
+        eua = eua / (eua.detach().abs() + 1e-20)
+        gsc = gsc / (gsc.detach().abs() + 1e-20)
+    return eua, gsc, similarity
+
+
 def _optimize(x, mask, cfg, sd, text, identity, references, channel):
     """按时间分区记录最优目标；每个 EoT 样本独立反传，避免同时留存多个 U-Net 图。"""
     delta = torch.zeros_like(x)
     snapshot = delta
     best = [-math.inf] * cfg.tpos_partitions
     weights = (cfg.lambda_eua, -cfg.lambda_gsc, -cfg.lambda_id)
+    normalize = cfg.extra.get("normalize_loss_terms", True)
     diagnostics = {}
     updates = 0
     for step in range(cfg.num_steps):
@@ -101,9 +111,10 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
                 similarity = torch.stack(
                     [identity(sample, ref, face) for face, ref in references]
                 ).mean()
-            terms = (eua, gsc, similarity)
+            # TPOS 用未归一化目标；把接近常数的相对损失用于选优会丢掉分区信息。
+            score += sum(w * v.detach() for w, v in zip(weights, (eua, gsc, similarity))) / len(samples)
+            terms = _gradient_terms(eua, gsc, similarity, normalize)
             objective = sum(w * loss for w, loss in zip(weights, terms)) / len(samples)
-            score += objective.detach()
             if calibrate:
                 for part, term in zip(partials, terms):
                     if term.requires_grad:
@@ -123,12 +134,14 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
             raise FloatingPointError(f"Non-finite loss/gradient at step {step}; try float32")
         with torch.no_grad():
             delta = (delta + cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps) * mask
+            delta = (x + delta).clamp(0, 1) - x
             if score.item() > best[partition]:
                 best[partition] = score.item()
                 snapshot = delta.clone()
                 updates += 1
     return (x + mask * snapshot).clamp(0, 1), {
         "grad_l1": diagnostics,
+        "normalize_loss_terms": normalize,
         "tpos_updates": updates,
         "tpos_j_best": [v if math.isfinite(v) else None for v in best],
     }
@@ -205,12 +218,23 @@ def _load_cache(root):
     return {}
 
 
-def _complete(paths, cfg):
+def _input_signature(path, record):
+    # 在新的 Colab 虚拟机解压同一份 ZIP 时 mtime 会变化，用原图和关键点内容判断是否可复用。
+    digest = hashlib.sha256(path.read_bytes())
+    digest.update(json.dumps(record, sort_keys=True, allow_nan=False).encode())
+    return digest.hexdigest()
+
+
+def _complete(paths, cfg, signature):
     if not all(p.is_file() and p.stat().st_size for p in paths):
         return False
     try:
         meta = json.loads(paths[2].read_text(encoding="utf-8"))
     except (ValueError, OSError):
+        return False
+    if meta.get("input_sha256") != signature:
+        return False
+    if meta.get("normalize_loss_terms", False) != cfg.extra.get("normalize_loss_terms", True):
         return False
     return meta.get("config") == cfg.to_dict() and meta.get("eot_active") == (
         cfg.use_eot and SocialEoTTransform is not None
@@ -262,13 +286,10 @@ def main(argv=None):
         out = build_protected_path(args.output_root, method, cfg.mode, path.parent.name, path.name)
         diff = out.with_name(out.stem + "_diff10x.png")
         meta = out.with_name(out.stem + "_meta.json")
-        if (
-            args.skip_existing
-            and _complete((out, diff, meta), cfg)
-            and out.stat().st_mtime_ns >= path.stat().st_mtime_ns
-        ):
-            continue
         record = cache.get(path.relative_to(args.input_dir).as_posix())
+        signature = _input_signature(path, record)
+        if args.skip_existing and _complete((out, diff, meta), cfg, signature):
+            continue
         face = FaceBoxMeta(**record) if record is not None else None
         with Image.open(path) as image:
             if image.size != (cfg.extra["surrogate"].get("image_size", 512),) * 2:
@@ -276,6 +297,7 @@ def main(argv=None):
             result = guard._protect(image, cfg, face)
         out.parent.mkdir(parents=True, exist_ok=True)
         result.meta["method"] = method
+        result.meta["input_sha256"] = signature
         metrics = {k: v if math.isfinite(v) else None for k, v in result.metrics.items()}
         payload = json.dumps(
             dict(result.meta, metrics=metrics), ensure_ascii=False, allow_nan=False, indent=2
