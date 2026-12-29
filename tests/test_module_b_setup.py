@@ -1,5 +1,6 @@
 """B 实验准备、归一化和缓存兼容性回归测试（不联网）。"""
 
+import csv
 import hashlib
 import json
 import tempfile
@@ -8,6 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import torch
 
 from src.defenses import guard_experiment as experiment
@@ -126,3 +128,25 @@ class TestGuardSetup(unittest.TestCase):
         cfg["extra"]["normalize_loss_terms"] = False
         with self.assertRaises(ValueError):
             experiment._validate_baseline(*args)
+
+    def test_reference_miss_is_not_zero_similarity(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(experiment, "KEYS", ["id_01/img_01.png"]),
+            patch.object(experiment, "read", return_value=np.zeros((8, 8, 3), dtype=np.uint8)),
+            patch.object(experiment, "_buffalo") as model,
+        ):
+            empty = np.empty((0, 5))
+            found = np.array([[0.0, 0.0, 5.0, 5.0, 0.8]])
+            model.return_value.det_model.detect.side_effect = [
+                (empty, None),
+                (found, None),
+                (found, None),
+            ]
+            path = Path(d) / "coverage.csv"
+            counts = experiment.audit_detection(Path(d), path)
+            self.assertEqual(counts, {640: 0, 512: 1, 320: 1})
+            with path.open(encoding="utf-8", newline="") as data:
+                row = next(csv.DictReader(data))
+            self.assertEqual(row["score_640"], "")
+            self.assertEqual(row["score_512"], "0.8")

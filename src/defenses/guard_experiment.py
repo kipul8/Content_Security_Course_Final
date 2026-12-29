@@ -153,11 +153,15 @@ def preflight(clean, dev, device="cpu"):
     return rows
 
 
-def id_probe(clean, dev, device="cuda", steps=50):
+def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False):
     """只优化身份项，绝不把代理分数当作黑盒 ISM。"""
     cfg = ProtectorConfig.from_yaml(CONFIG)
     set_seed(cfg.seed)
     cache = json.loads((clean / "landmarks.json").read_text(encoding="utf-8"))
+    if use_eot:
+        from src.defenses.eot_transforms import SocialEoTTransform
+
+    label = "id_probe_eot" if use_eot else "id_probe"
     loss = MultiProxyIDLoss(device, cfg.extra["id_proxies"])
     rows = []
     for key in PAIR:
@@ -170,10 +174,13 @@ def id_probe(clean, dev, device="cuda", steps=50):
             raise ValueError(f"Expected three proxies: {key}")
         # 余弦在干净图处为极值。仅身份单测使用微小随机起点，联合优化仍从 0 开始。
         set_seed(cfg.seed)
+        channel = SocialEoTTransform(cfg.extra["eot"], seed=cfg.seed) if use_eot else None
         delta = torch.empty_like(x).uniform_(-1 / 255, 1 / 255)
         for step in range(steps):
             delta.requires_grad_(True)
-            similarity = loss((x + mask * delta).clamp(0, 1), refs, face)
+            current = (x + mask * delta).clamp(0, 1)
+            views = channel.sample_batch(current, cfg.eot_samples) if channel else [current]
+            similarity = torch.stack([loss(view, refs, face) for view in views]).mean()
             (grad,) = torch.autograd.grad(similarity, delta)
             if not grad.isfinite().all() or not grad.abs().sum() > 0:
                 raise FloatingPointError(f"{key}: bad ID gradient at {step}")
@@ -187,7 +194,7 @@ def id_probe(clean, dev, device="cuda", steps=50):
         diff = np.abs(a - b)
         if not math.isfinite(after) or diff.max() > cfg.eps + 1e-6 or after >= before:
             raise ValueError(f"{key}: no proxy improvement or budget exceeded")
-        target = dev / "id_probe" / key
+        target = dev / label / key
         target.parent.mkdir(exist_ok=True, parents=True)
         protected.save(target)
         make_perturbation_vis(image, protected).save(target.with_name(target.stem + "_diff10x.png"))
@@ -203,30 +210,49 @@ def id_probe(clean, dev, device="cuda", steps=50):
             }
         )
         print(rows[-1], flush=True)
-    _write_csv(rows, dev / "id_probe.csv")
+    _write_csv(rows, dev / f"{label}.csv")
     return rows
 
 
-def blackbox(clean, groups, report):
-    """在优化后独立运行：按身份配对计算发布图在三个信道下的 ISM。"""
+def _buffalo(det_size):
+    from insightface.app import FaceAnalysis
+
+    # C 的 face_app 在进程内有缓存；不能改它的检测尺寸或把本诊断冒充正式攻击评测。
+    root = Path("weights/insightface").resolve()
+    pack = root / "models/buffalo_l"
+    if pack.exists() and not all((pack / f).is_file() for f in ("det_10g.onnx", "w600k_r50.onnx")):
+        raise FileNotFoundError(f"Incomplete buffalo_l: {pack}")
+    app = FaceAnalysis(
+        name="buffalo_l",
+        root=str(root) if pack.exists() else "~/.insightface",
+        allowed_modules=["detection", "recognition"],
+        providers=["CPUExecutionProvider"],
+    )
+    app.prepare(ctx_id=-1, det_size=(det_size, det_size))
+    return app
+
+
+def audit_detection(clean, report):
+    """只在原图上检查检测覆盖率；不改变阈值，不根据处理图结果挑选分辨率。"""
+    app = _buffalo(640)
+    rows = []
+    for key in KEYS:
+        bgr = np.asarray(read(clean / key))[:, :, ::-1].copy()
+        row = {"sample": key}
+        for size in (640, 512, 320):
+            boxes, _ = app.det_model.detect(bgr, input_size=(size, size))
+            row[f"score_{size}"] = float(boxes[:, 4].max()) if len(boxes) else None
+        rows.append(row)
+    _write_csv(rows, report)
+    return {size: sum(r[f"score_{size}"] is not None for r in rows) for size in (640, 512, 320)}
+
+
+def blackbox(clean, groups, report, *, det_size=512):
+    """B 的发布图诊断。只依据原图选择全组统一尺寸，不对某一种方法单独重试。"""
     from src.evaluation.defense_metrics import compute_ism
     from src.evaluation.social_purify import build_social_channel
 
-    app = None
-    root = Path("weights/insightface").resolve()
-    pack = root / "models/buffalo_l"
-    if pack.exists():
-        if not all((pack / f).is_file() for f in ("det_10g.onnx", "w600k_r50.onnx")):
-            raise FileNotFoundError(f"Incomplete buffalo_l: {pack}")
-        from insightface.app import FaceAnalysis
-
-        app = FaceAnalysis(
-            name="buffalo_l",
-            root=str(root),
-            allowed_modules=["detection", "recognition"],
-            providers=["CPUExecutionProvider"],
-        )
-        app.prepare(ctx_id=-1, det_size=(640, 640))
+    app = _buffalo(det_size)
     rows = []
     for channel in ["clean", "jpeg75", "social_combo"]:
         transform = build_social_channel(channel)
@@ -239,6 +265,7 @@ def blackbox(clean, groups, report):
                         "sample": key,
                         "group": name,
                         "channel": channel,
+                        "det_size": det_size,
                         "face_detected": score is not None,
                         "ism": score,
                     }
@@ -251,6 +278,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zip", type=Path, default=Path("ContentSecurity_VOIDGuard_ModuleA_Data.zip"))
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument(
+        "--audit-detection", action="store_true", help="核对 36 张原图的 buffalo_l 检出数"
+    )
     parser.add_argument("--probe", action="store_true", help="额外运行 50 步真实三代理身份验证")
     parser.add_argument(
         "--blackbox",
@@ -267,6 +297,8 @@ if __name__ == "__main__":
 
         prepare(all_proxies=True, offline=True)
         id_probe(clean, dev, args.device)
+    if args.audit_detection:
+        print(audit_detection(clean, dev / "buffalo_detection.csv"))
     if args.blackbox:
         groups = {"clean": clean}
         for method in BASELINES:
