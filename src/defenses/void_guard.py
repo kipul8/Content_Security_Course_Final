@@ -107,7 +107,7 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
     weights = (cfg.lambda_eua, -cfg.lambda_gsc, -cfg.lambda_id)
     normalize = cfg.extra.get("normalize_loss_terms", True)
     diagnostics = {}
-    updates = 0
+    updates = snapshot_step = 0
     combined = cfg.extra.get("combined_id", False)
     if combined and (not cfg.use_id_loss or channel is None or cfg.eot_samples < 2):
         raise ValueError("combined_id requires ID and at least two real EoT views")
@@ -121,7 +121,7 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
         gradient = torch.zeros_like(current)
         score = x.new_zeros(())
         # 零扰动且直通时余弦在极值点，第二步也记录，避免用 0 梯度标定。
-        calibrate = step < 2
+        calibrate = step < 2 and cfg.extra.get("record_grad_norms", True)
         partials = [torch.zeros_like(current) for _ in weights] if calibrate else []
         # 单独求取跨视角平衡后的 ID 更新；共享的 EoT 图仍需供 SD 逐视角反传。
         id_grad = None
@@ -169,10 +169,12 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
                 best[partition] = score.item()
                 snapshot = delta.clone()
                 updates += 1
+                snapshot_step = step + 1
     return (x + mask * snapshot).clamp(0, 1), {
         "grad_l1": diagnostics,
         "normalize_loss_terms": normalize,
         "tpos_updates": updates,
+        "snapshot_step": snapshot_step,
         "tpos_j_best": [v if math.isfinite(v) else None for v in best],
     }
 

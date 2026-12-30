@@ -95,16 +95,16 @@ def measure(clean, out, keys, policies, device="cpu"):
     return rows
 
 
-def choose(visual, scores):
+def rank_candidates(visual, scores, groups, keys, *, extra_metrics=()):
     """不查询黑盒。开发集均值与最难图各占一半，画质同时设平均和逐图门槛。"""
     rows = []
-    ref = {r["sample"]: r for r in visual if r["group"] == "fixed"}
-    for policy in FACE_POLICIES:
+    ref = {r["sample"]: r for r in visual if r["group"] == groups[0]}
+    for policy in groups:
         images = [r for r in visual if r["group"] == policy]
-        if sorted(r["sample"] for r in images) != list(DEV):
+        if sorted(r["sample"] for r in images) != sorted(keys):
             raise ValueError("Incomplete development images")
         proxy = []
-        for key in DEV:
+        for key in keys:
             shifted = [
                 r for r in scores if r["group"] == policy and r["sample"] == key and (r["dx"] or r["dy"])
             ]
@@ -118,10 +118,7 @@ def choose(visual, scores):
             if not all(math.isfinite(r["proxy"]) for r in shifted):
                 raise ValueError("Non-finite proxy score")
             proxy.append(mean(r["proxy"] for r in shifted))
-        averages = {
-            k: mean(r[k] for r in images)
-            for k in ("psnr", "ssim", "mask_mean", "face_mae_255", "face_changed", "face_ge3")
-        }
+        averages = {k: mean(r[k] for r in images) for k in ("psnr", "ssim", *extra_metrics)}
         eligible = averages["ssim"] >= 0.92 and all(
             r["psnr"] >= max(33.0, ref[r["sample"]]["psnr"] - 1.0)
             and r["ssim"] >= ref[r["sample"]]["ssim"] - 0.015
@@ -141,6 +138,16 @@ def choose(visual, scores):
     if not rows[0]["eligible"]:
         raise ValueError("Reference did not pass quality checks")
     return rows, min((r for r in rows if r["eligible"]), key=lambda r: r["objective"])["group"]
+
+
+def choose(visual, scores):
+    return rank_candidates(
+        visual,
+        scores,
+        FACE_POLICIES,
+        DEV,
+        extra_metrics=("mask_mean", "face_mae_255", "face_changed", "face_ge3"),
+    )
 
 
 def _protocol():
