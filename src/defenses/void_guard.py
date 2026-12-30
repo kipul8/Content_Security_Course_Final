@@ -27,7 +27,7 @@ from src.common.io_utils import (
     set_seed,
     tensor_to_pil,
 )
-from src.defenses._guard_sd import GuardSurrogate
+from src.defenses._guard_sd import GuardSurrogate, configure_runtime
 from src.defenses.base import BaseDefense, ProtectionResult, ProtectorConfig
 from src.defenses.face_align_impl import MTCNNFaceAligner
 from src.defenses.id_loss import AlignmentViews, MultiProxyIDLoss, proxy_direction
@@ -306,6 +306,8 @@ def main(argv=None):
         default="fixed",
         help="仅 combined 实验：固定、自适应、权重下限或两者组合",
     )
+    parser.add_argument("--low-vram", action="store_true", help="CPU 文本条件与 GPU 梯度检查点")
+    parser.add_argument("--joint-model-root", type=Path, help="本地 sd15/、blip/ 的父目录")
     parser.add_argument("--no-eot", action="store_true")
     parser.add_argument("--no-id-loss", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")
@@ -315,6 +317,7 @@ def main(argv=None):
     parser.add_argument("--require-eot", action="store_true", help="正式实验禁止降级")
     args = parser.parse_args(argv)
     cfg = ProtectorConfig.from_yaml(args.config, mode=args.mode)
+    configure_runtime(cfg, low_vram=args.low_vram, model_root=args.joint_model_root)
     method = args.method_name
     if method != "void_guard" and cfg.mode != "balanced":
         parser.error("消融方法只允许 balanced 档")

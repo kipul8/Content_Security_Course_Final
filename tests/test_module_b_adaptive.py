@@ -143,3 +143,35 @@ class TestAdaptiveExperiment(unittest.TestCase):
         row = next(r for r in result if r["group"] == "both")
         self.assertEqual((row["n_paired"], row["n_lower_ism_vs_fixed"], row["n_ism_lt_030"]), (3, 3, 12))
         self.assertAlmostEqual(row["median_delta_ism"], -0.2)
+
+    def test_followup_is_paired_by_identity_and_disjoint(self):
+        self.assertTrue(set(a.FOLLOWUP).isdisjoint(a.TEST + a.DEV))
+        visual = []
+        records = []
+        for key in a.FOLLOWUP:
+            for group in ("fixed", "both"):
+                visual.append({**self.visual[0], "group": group, "sample": key})
+                score = 0.5 if group == "fixed" else 0.1 if key.startswith("id_01/") else 0.52
+                for channel in ("clean", "jpeg75", "social_combo"):
+                    records.append(
+                        {
+                            "group": group,
+                            "sample": key,
+                            "channel": channel,
+                            "det_size": 512,
+                            "ism": score,
+                        }
+                    )
+
+        def report():
+            return next(r for r in a.followup_summary(visual, records, "cpu") if r["group"] == "both")
+
+        row = report()
+        self.assertEqual(row["n_lower_ids_vs_fixed"], 1)
+        self.assertEqual(row["n_lower_ism_vs_fixed"], 2)
+        self.assertAlmostEqual(row["worst_leave_one_id_out_delta"], 0.02)
+        self.assertAlmostEqual(row["mean_delta_without_best_image"], -0.2 / 11)
+        records[0]["ism"] = None
+        self.assertIsNone(report()["worst_leave_one_id_out_delta"])
+        with self.assertRaises(ValueError):
+            a.followup_summary(visual[:-1], records, "cpu")

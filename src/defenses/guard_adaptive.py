@@ -22,6 +22,7 @@ from src.defenses.void_guard import _visual
 
 DEV = tuple(f"id_{i:02}/img_01.png" for i in (1, 2, 3, 4))
 TEST = tuple(f"id_{i:02}/img_02.png" for i in range(1, 7))
+FOLLOWUP = tuple(f"id_{i:02}/img_{j:02}.png" for j in (3, 4) for i in range(1, 7))
 GAMMA = 0.7
 
 
@@ -258,5 +259,69 @@ def experiment(clean, out, device="cpu", *, baselines=None):
     rows = evaluate(clean, out, "dev", device) + evaluate(clean, out, "test", device)
     if baselines is not None:
         rows.extend(compare_baselines(clean, out, baselines))
+    _write_csv(rows, out / "summary.csv")
+    return rows
+
+
+def followup_summary(visual, records, device):
+    """在预留的第 3、4 张上复核；以身份为单位做逐一剔除敏感性分析。"""
+    policies = {"fixed", "both"}
+    if {r["group"] for r in records} != policies or {r["group"] for r in visual} != policies:
+        raise ValueError("Expected fixed and both")
+    for group in policies:
+        if sorted(r["sample"] for r in visual if r["group"] == group) != sorted(FOLLOWUP):
+            raise ValueError("Missing or duplicate follow-up image")
+    rows = summarize("followup", records, FOLLOWUP, visual)
+    for row in rows:
+        row["device"] = device
+        row["n_lower_ids_vs_fixed"] = None
+        row["mean_delta_without_best_image"] = None
+        row["worst_leave_one_id_out_delta"] = None
+        if row["n_paired"] != len(FOLLOWUP) or row["group"] == "fixed":
+            continue
+
+        def score(group, key):
+            return mean(r["ism"] for r in records if r["group"] == group and r["sample"] == key)
+
+        delta = {key: score(row["group"], key) - score("fixed", key) for key in FOLLOWUP}
+        identities = sorted({k.split("/")[0] for k in FOLLOWUP})
+        by_id = [
+            mean(d for k, d in delta.items() if k.startswith(person + "/")) for person in identities
+        ]
+        row["n_lower_ids_vs_fixed"] = sum(d < 0 for d in by_id)
+        row["mean_delta_without_best_image"] = mean(sorted(delta.values())[1:])
+        row["worst_leave_one_id_out_delta"] = mean(sorted(by_id)[1:])
+    return rows
+
+
+def followup(clean, frozen, out, device="cuda"):
+    """不重新选参，不覆盖上一轮；黑盒仅在生成全部配对 PNG 后运行。"""
+    policies = frozen_policies(frozen)
+    if policies != ("fixed", "both"):
+        raise ValueError("Follow-up requires the frozen both candidate")
+    out.mkdir(parents=True, exist_ok=True)
+    plan = {
+        "keys": list(FOLLOWUP),
+        "policies": list(policies),
+        "device": device,
+        "frozen": json.loads((frozen / "frozen.json").read_text(encoding="utf8")),
+    }
+    path = out / "plan.json"
+    if path.exists():
+        if json.loads(path.read_text(encoding="utf8")) != plan:
+            raise ValueError("Follow-up protocol changed")
+    else:
+        if any(out.iterdir()):
+            raise FileExistsError("Use a new directory for follow-up")
+        path.write_text(json.dumps(plan, indent=2), encoding="utf8")
+    missing = [key for key in FOLLOWUP if not all((out / p / key).is_file() for p in policies)]
+    if missing:
+        render(clean, out, missing, policies, device)
+    visual = measure(clean, out, FOLLOWUP, policies, device)
+    _write_csv(visual, out / "visual.csv")
+    records = blackbox(
+        clean, {p: out / p for p in policies}, out / "ism.csv", keys=FOLLOWUP, det_size=512
+    )
+    rows = followup_summary(visual, records, device)
     _write_csv(rows, out / "summary.csv")
     return rows
