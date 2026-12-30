@@ -99,7 +99,29 @@ def _project_delta(x, delta, mask, cfg):
     return torch.where(mask > 0, bounded, 0.0)
 
 
-def _optimize(x, mask, cfg, sd, text, identity, references, channel):
+def _valid_floor(psnr, ssim):
+    return math.isfinite(psnr) and psnr > 0 and 0 < ssim < 1
+
+
+def _quality_project(clean, x, mask, delta, floor):
+    """在 PNG 像素空间检查画质；只缩小扰动，不二次叠加软掩膜。"""
+    psnr, ssim = floor
+    if not _valid_floor(psnr, ssim):
+        raise ValueError("Invalid quality floor")
+    for attempt in range(8):
+        image = tensor_to_pil((x + mask * delta).clamp(0, 1))
+        m = _visual(clean, image, False)
+        if m["psnr"] >= psnr and m["ssim"] >= ssim:
+            return delta, attempt > 0
+        # PSNR 给出均方误差缩放比；SSIM 比例仅作初猜，量化后必须再次实测。
+        scale = min(
+            10 ** (min(0, m["psnr"] - psnr) / 20), math.sqrt((1 - ssim) / max(1 - m["ssim"], 1e-12))
+        )
+        delta = delta * scale * (0.98 if not attempt else 0.90)
+    raise ValueError("Cannot satisfy quantized image quality floor")
+
+
+def _optimize(x, mask, cfg, sd, text, identity, references, channel, *, on_step=None):
     """按时间分区记录最优目标；每个 EoT 样本独立反传，避免同时留存多个 U-Net 图。"""
     delta = torch.zeros_like(x)
     snapshot = delta
@@ -107,7 +129,9 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
     weights = (cfg.lambda_eua, -cfg.lambda_gsc, -cfg.lambda_id)
     normalize = cfg.extra.get("normalize_loss_terms", True)
     diagnostics = {}
-    updates = snapshot_step = 0
+    updates = snapshot_step = projections = 0
+    floor = cfg.extra.get("quality_floor")
+    clean = tensor_to_pil(x) if floor is not None else None
     combined = cfg.extra.get("combined_id", False)
     if combined and (not cfg.use_id_loss or channel is None or cfg.eot_samples < 2):
         raise ValueError("combined_id requires ID and at least two real EoT views")
@@ -165,16 +189,22 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
         with torch.no_grad():
             delta = (delta + cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps)
             delta = _project_delta(x, delta, mask, cfg)
+            if floor is not None:
+                delta, adjusted = _quality_project(clean, x, mask, delta, floor)
+                projections += int(adjusted)
             if score.item() > best[partition]:
                 best[partition] = score.item()
                 snapshot = delta.clone()
                 updates += 1
                 snapshot_step = step + 1
+            if on_step is not None:
+                on_step(step + 1, snapshot_step, (x + mask * snapshot).clamp(0, 1), projections)
     return (x + mask * snapshot).clamp(0, 1), {
         "grad_l1": diagnostics,
         "normalize_loss_terms": normalize,
         "tpos_updates": updates,
         "snapshot_step": snapshot_step,
+        "quality_projections": projections,
         "tpos_j_best": [v if math.isfinite(v) else None for v in best],
     }
 
@@ -192,7 +222,7 @@ class VoidGuardDefense(BaseDefense):
         return self._protect(image, cfg, None)
 
     @torch.enable_grad()
-    def _protect(self, image, cfg, cached_face):
+    def _protect(self, image, cfg, cached_face, *, on_step=None):
         if min(cfg.num_steps, cfg.eot_samples, cfg.tpos_partitions) < 1 or not (
             0 <= cfg.eps <= 1 and cfg.step_size > 0
         ):
@@ -229,7 +259,9 @@ class VoidGuardDefense(BaseDefense):
         caption, text = self._sd.prepare(clean)
         # 权重懒加载也可能消耗随机数；固定首图和续跑时的扩散采样序列。
         set_seed(cfg.seed)
-        result, info = _optimize(x, mask, cfg, self._sd, text, self._identity, refs, channel)
+        result, info = _optimize(
+            x, mask, cfg, self._sd, text, self._identity, refs, channel, on_step=on_step
+        )
         protected = tensor_to_pil(result)
         metrics = _visual(clean, protected, cfg.extra.get("compute_lpips", True))
         metrics["elapsed_sec"] = time.perf_counter() - start
@@ -308,6 +340,13 @@ def main(argv=None):
         default="fixed",
         help="仅 combined 实验：固定、自适应、权重下限或两者组合",
     )
+    parser.add_argument(
+        "--quality-floor",
+        type=float,
+        nargs=2,
+        metavar=("PSNR", "SSIM"),
+        help="仅 combined 实验：每步限制 8 位发布图画质，例如 33 0.92",
+    )
     parser.add_argument("--low-vram", action="store_true", help="CPU 文本条件与 GPU 梯度检查点")
     parser.add_argument("--joint-model-root", type=Path, help="本地 sd15/、blip/ 的父目录")
     parser.add_argument("--no-eot", action="store_true")
@@ -335,6 +374,11 @@ def main(argv=None):
         if not args.combined_id:
             parser.error("--face-gamma 需要 --combined-id")
         cfg.face_gamma = args.face_gamma
+    if args.quality_floor is not None:
+        if not args.combined_id or not _valid_floor(*args.quality_floor):
+            parser.error("--quality-floor 需要 --combined-id、PSNR > 0 和 0 < SSIM < 1")
+        cfg.extra["quality_floor"] = args.quality_floor
+        cfg.extra["record_grad_norms"] = False
     if args.combined_id:
         if method != "void_guard" or SocialEoTTransform is None or cfg.eot_samples < 2:
             parser.error("--combined-id 仅用于有真实多视角 EoT 的 void_guard 联合实验")

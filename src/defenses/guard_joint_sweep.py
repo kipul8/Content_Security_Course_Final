@@ -35,6 +35,10 @@ SHORT = 10
 def config(calibrations, policy, weight, steps, model_root):
     if policy not in ("fixed", "both") or weight not in WEIGHTS or steps not in (SHORT, 300):
         raise ValueError("Unknown joint experiment")
+    return calibrated_config(calibrations, policy, weight, steps, model_root)
+
+
+def calibrated_config(calibrations, policy, weight, steps, model_root):
     cfg = ProtectorConfig.from_yaml(CONFIG)
     cfg.extra["combined_id"] = True
     cfg.face_gamma = 0.7
