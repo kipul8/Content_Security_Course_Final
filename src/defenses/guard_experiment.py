@@ -10,6 +10,7 @@ import math
 import tempfile
 import zipfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,7 @@ from src.common.io_utils import (
 )
 from src.defenses.base import ProtectorConfig
 from src.defenses.face_align_impl import MTCNNFaceAligner
-from src.defenses.id_loss import MultiProxyIDLoss
+from src.defenses.id_loss import IDTransferDirection, MultiProxyIDLoss
 from src.defenses.jnd_mask import build_face_aware_mask
 
 KEYS = [f"id_{i:02}/img_{j:02}.png" for i in range(1, 7) for j in range(1, 7)]
@@ -153,7 +154,7 @@ def preflight(clean, dev, device="cpu"):
     return rows
 
 
-def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False):
+def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False, transfer=None, keys=PAIR):
     """只优化身份项，绝不把代理分数当作黑盒 ISM。"""
     cfg = ProtectorConfig.from_yaml(CONFIG)
     set_seed(cfg.seed)
@@ -162,9 +163,12 @@ def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False):
         from src.defenses.eot_transforms import SocialEoTTransform
 
     label = "id_probe_eot" if use_eot else "id_probe"
+    if transfer is not None:
+        label += "_transfer"
     loss = MultiProxyIDLoss(device, cfg.extra["id_proxies"])
     rows = []
-    for key in PAIR:
+    for key in keys:
+        direction = IDTransferDirection(**transfer) if transfer is not None else None
         face = FaceBoxMeta(**cache[key])
         image = read(clean / key)
         x = pil_to_tensor(image, device=device)
@@ -181,7 +185,11 @@ def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False):
             current = (x + mask * delta).clamp(0, 1)
             views = channel.sample_batch(current, cfg.eot_samples) if channel else [current]
             similarity = torch.stack([loss(view, refs, face) for view in views]).mean()
-            (grad,) = torch.autograd.grad(similarity, delta)
+            if direction is None:
+                (grad,) = torch.autograd.grad(similarity, delta)
+            else:
+                (raw,) = torch.autograd.grad(similarity, current)
+                (grad,) = torch.autograd.grad(current, delta, direction(raw))
             if not grad.isfinite().all() or not grad.abs().sum() > 0:
                 raise FloatingPointError(f"{key}: bad ID gradient at {step}")
             delta = (delta.detach() - cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps)
@@ -211,6 +219,46 @@ def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False):
         )
         print(rows[-1], flush=True)
     _write_csv(rows, dev / f"{label}.csv")
+    return rows
+
+
+@torch.no_grad()
+def alignment_stability(clean, groups, report, device="cpu", keys=PAIR):
+    """只用代理验证对齐偏差：双方使用同一信道与同一偏移，不改变保护图。"""
+    from src.evaluation.social_purify import build_social_channel
+
+    cfg = ProtectorConfig.from_yaml(CONFIG)
+    model = MultiProxyIDLoss(device, cfg.extra["id_proxies"])
+    cache = json.loads((clean / "landmarks.json").read_text(encoding="utf-8"))
+    rows = []
+    for key in keys:
+        face = FaceBoxMeta(**cache[key])
+        for channel in ("clean", "social_combo"):
+            transform = build_social_channel(channel)
+            original = pil_to_tensor(transform.apply(read(clean / key)), device=device)
+            copies = {
+                label: pil_to_tensor(transform.apply(read(folder / key)), device=device)
+                for label, folder in groups.items()
+            }
+            for dx, dy in ((0, 0), (-3, 0), (3, 0), (0, -3), (0, 3)):
+                points = [(x + dx, y + dy) for x, y in face.landmarks_5pt]
+                shifted = replace(face, landmarks_5pt=points)
+                refs = model.encode_clean(original, shifted)
+                for label, image in copies.items():
+                    score = float(model(image, refs, shifted))
+                    if not math.isfinite(score):
+                        raise FloatingPointError(f"Invalid proxy score: {key} / {label}")
+                    rows.append(
+                        {
+                            "sample": key,
+                            "group": label,
+                            "channel": channel,
+                            "dx": dx,
+                            "dy": dy,
+                            "proxy": score,
+                        }
+                    )
+    _write_csv(rows, report)
     return rows
 
 
@@ -247,7 +295,7 @@ def audit_detection(clean, report):
     return {size: sum(r[f"score_{size}"] is not None for r in rows) for size in (640, 512, 320)}
 
 
-def blackbox(clean, groups, report, *, det_size=512):
+def blackbox(clean, groups, report, *, det_size=512, keys=PAIR):
     """B 的发布图诊断。只依据原图选择全组统一尺寸，不对某一种方法单独重试。"""
     from src.evaluation.defense_metrics import compute_ism
     from src.evaluation.social_purify import build_social_channel
@@ -256,7 +304,7 @@ def blackbox(clean, groups, report, *, det_size=512):
     rows = []
     for channel in ["clean", "jpeg75", "social_combo"]:
         transform = build_social_channel(channel)
-        for key in PAIR:
+        for key in keys:
             original = read(clean / key)
             for name, folder in groups.items():
                 score = compute_ism(original, transform.apply(read(folder / key)), app=app)

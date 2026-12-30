@@ -30,7 +30,7 @@ from src.common.io_utils import (
 from src.defenses._guard_sd import GuardSurrogate
 from src.defenses.base import BaseDefense, ProtectionResult, ProtectorConfig
 from src.defenses.face_align_impl import MTCNNFaceAligner
-from src.defenses.id_loss import MultiProxyIDLoss
+from src.defenses.id_loss import AlignmentViews, MultiProxyIDLoss, proxy_direction
 from src.defenses.jnd_mask import build_face_aware_mask
 
 try:
@@ -84,6 +84,21 @@ def _gradient_terms(eua, gsc, similarity, normalize):
     return eua, gsc, similarity
 
 
+def _residual_mask(cfg):
+    return cfg.extra.get("residual_mask", False) or cfg.extra.get("combined_id", False)
+
+
+def _project_delta(x, delta, mask, cfg):
+    if not _residual_mask(cfg):
+        # 保留旧实验的重复投影以便复现。
+        return (x + mask * delta).clamp(0, 1) - x
+    # delta 是未乘掩膜的变量，current 和最终图像各自在读取时乘一次。
+    # 在变量空间直接限制像素边界，不能在迭代中反复乘软系数。
+    safe = mask.clamp_min(1e-12)
+    bounded = torch.maximum(-x / safe, torch.minimum(delta, (1 - x) / safe))
+    return torch.where(mask > 0, bounded, 0.0)
+
+
 def _optimize(x, mask, cfg, sd, text, identity, references, channel):
     """按时间分区记录最优目标；每个 EoT 样本独立反传，避免同时留存多个 U-Net 图。"""
     delta = torch.zeros_like(x)
@@ -93,6 +108,10 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
     normalize = cfg.extra.get("normalize_loss_terms", True)
     diagnostics = {}
     updates = 0
+    combined = cfg.extra.get("combined_id", False)
+    if combined and (not cfg.use_id_loss or channel is None or cfg.eot_samples < 2):
+        raise ValueError("combined_id requires ID and at least two real EoT views")
+    jitter = AlignmentViews(cfg.seed) if combined and references else None
     for step in range(cfg.num_steps):
         t = torch.randint(sd.timesteps, (1,), device=x.device)
         partition = int(t.item()) * len(best) // sd.timesteps
@@ -104,10 +123,17 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
         # 零扰动且直通时余弦在极值点，第二步也记录，避免用 0 梯度标定。
         calibrate = step < 2
         partials = [torch.zeros_like(current) for _ in weights] if calibrate else []
+        # 单独求取跨视角平衡后的 ID 更新；共享的 EoT 图仍需供 SD 逐视角反传。
+        id_grad = None
+        if jitter is not None:
+            id_grad, _, raw = proxy_direction(
+                identity, samples, references, x, delta, jitter=jitter, balance=True, retain_graph=True
+            )
+            score += weights[2] * raw
         for sample in samples:
             eua, gsc = sd.losses(sample, t, text)
             similarity = sample.new_zeros(())
-            if references:
+            if references and id_grad is None:
                 similarity = torch.stack(
                     [identity(sample, ref, face) for face, ref in references]
                 ).mean()
@@ -127,14 +153,18 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel):
                 name: float(torch.autograd.grad(current, delta, part, retain_graph=True)[0].abs().sum())
                 for name, part in zip(("eua", "gsc", "id"), partials)
             }
+            if id_grad is not None:
+                norms["id"] = float(id_grad.abs().sum())
             diagnostics[str(step)] = norms
             print(f"[VOID-Guard] step={step} grad_L1={norms}")
         grad = torch.autograd.grad(current, delta, gradient)[0]
+        if id_grad is not None:
+            grad.add_(id_grad, alpha=weights[2])
         if not torch.isfinite(grad).all() or not torch.isfinite(score):
             raise FloatingPointError(f"Non-finite loss/gradient at step {step}; try float32")
         with torch.no_grad():
-            delta = (delta + cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps) * mask
-            delta = (x + delta).clamp(0, 1) - x
+            delta = (delta + cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps)
+            delta = _project_delta(x, delta, mask, cfg)
             if score.item() > best[partition]:
                 best[partition] = score.item()
                 snapshot = delta.clone()
@@ -175,7 +205,12 @@ class VoidGuardDefense(BaseDefense):
         else:
             faces = self.aligner.detect_all(clean)
         mask = build_face_aware_mask(
-            x, faces, cfg.jnd_top_ratio, cfg.face_gamma, cfg.use_face_aware_mask
+            x,
+            faces,
+            cfg.jnd_top_ratio,
+            cfg.face_gamma,
+            cfg.use_face_aware_mask,
+            residual=_residual_mask(cfg),
         )
         channel = _channel(cfg)
         refs = []
@@ -250,6 +285,14 @@ def main(argv=None):
     parser.add_argument(
         "--method-name", choices=["void_guard", "void_id", "void_eot"], default="void_guard"
     )
+    parser.add_argument(
+        "--residual-mask", action="store_true", help="实验：面部剩余区域归一化和单次软掩膜"
+    )
+    parser.add_argument(
+        "--combined-id",
+        action="store_true",
+        help="仅 void_guard 实验：单次剩余区域软掩膜、配对平移、代理梯度平衡",
+    )
     parser.add_argument("--no-eot", action="store_true")
     parser.add_argument("--no-id-loss", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")
@@ -266,6 +309,12 @@ def main(argv=None):
     cfg.use_eot &= not args.no_eot and method != "void_id"
     if (cfg.use_id_loss, cfg.use_eot) != (method != "void_eot", method != "void_id"):
         parser.error("开关与 --method-name 不一致，避免消融结果被错误标记")
+    if args.combined_id:
+        if method != "void_guard" or SocialEoTTransform is None or cfg.eot_samples < 2:
+            parser.error("--combined-id 仅用于有真实多视角 EoT 的 void_guard 联合实验")
+        cfg.extra["combined_id"] = True
+    if args.residual_mask and cfg.use_id_loss:
+        cfg.extra["residual_mask"] = True
     if method == "void_eot":
         # 与 C 的 make_void_eot 对齐：只研究 EoT，不引入人脸掩膜增益。
         cfg.use_face_aware_mask = False

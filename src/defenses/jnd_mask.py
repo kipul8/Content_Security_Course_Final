@@ -40,7 +40,7 @@ def compute_td_jnd_map(image_tensor: torch.Tensor) -> torch.Tensor:
     return (luminance + texture - 0.3 * torch.minimum(luminance, texture)).clamp_min(0)
 
 
-def _add_face(mask, jnd, box, gamma):
+def _add_face(mask, jnd, box, gamma, residual=False):
     h, w = mask.shape[-2:]
     left, top, right, bottom = box
     x0, y0 = max(0, math.floor(left)), max(0, math.floor(top))
@@ -50,7 +50,11 @@ def _add_face(mask, jnd, box, gamma):
     region = jnd[..., y0:y1, x0:x1]
     low = region.amin((-2, -1), keepdim=True)
     span = region.amax((-2, -1), keepdim=True) - low
-    local = (region - low) / span.clamp_min(1e-6)
+    if residual:
+        # 原最大值多已被硬掩膜选走，用仍可补充的前景区域确定动态范围。
+        hard = mask[..., y0:y1, x0:x1] == 1
+        span = (region - low).masked_fill(hard, 0).amax((-2, -1), keepdim=True)
+    local = ((region - low) / span.clamp_min(1e-6)).clamp_max(1)
 
     def feather(length):
         pos = torch.arange(length, device=mask.device) + 0.5
@@ -68,6 +72,8 @@ def build_face_aware_mask(
     top_ratio: float = 0.50,
     gamma: float = 0.50,
     use_face_aware: bool = True,
+    *,
+    residual: bool = False,
 ) -> torch.Tensor:
     if not 0 <= top_ratio <= 1 or not 0 <= gamma <= 1:
         raise ValueError("top_ratio and gamma must be in [0,1]")
@@ -78,5 +84,5 @@ def build_face_aware_mask(
     if use_face_aware and gamma:
         for face in meta if isinstance(meta, list) else [meta]:
             if face and face.face_detected and face.bbox_xyxy is not None:
-                _add_face(mask, jnd, face.bbox_xyxy, gamma)
+                _add_face(mask, jnd, face.bbox_xyxy, gamma, residual)
     return mask
