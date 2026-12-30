@@ -293,6 +293,12 @@ def main(argv=None):
         action="store_true",
         help="仅 void_guard 实验：单次剩余区域软掩膜、配对平移、代理梯度平衡",
     )
+    parser.add_argument(
+        "--face-gamma",
+        type=float,
+        choices=(0.4, 0.5, 0.6, 0.7),
+        help="仅限 --combined-id 的面部增益对照；不改公共 YAML",
+    )
     parser.add_argument("--no-eot", action="store_true")
     parser.add_argument("--no-id-loss", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")
@@ -309,6 +315,10 @@ def main(argv=None):
     cfg.use_eot &= not args.no_eot and method != "void_id"
     if (cfg.use_id_loss, cfg.use_eot) != (method != "void_eot", method != "void_id"):
         parser.error("开关与 --method-name 不一致，避免消融结果被错误标记")
+    if args.face_gamma is not None:
+        if not args.combined_id:
+            parser.error("--face-gamma 需要 --combined-id")
+        cfg.face_gamma = args.face_gamma
     if args.combined_id:
         if method != "void_guard" or SocialEoTTransform is None or cfg.eot_samples < 2:
             parser.error("--combined-id 仅用于有真实多视角 EoT 的 void_guard 联合实验")

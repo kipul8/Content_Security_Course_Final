@@ -38,9 +38,53 @@ VARIANTS = (
 )
 
 
-def run_variant(clean, out, name, device="cpu", keys=PAIR):
+def _trajectory(model, x, face, refs, mask, cfg, name, checkpoints, traces=None, key=None):
+    """同一随机轨迹按指定步数读取发布图，不从量化 PNG 恢复优化变量。"""
     from src.defenses.eot_transforms import SocialEoTTransform
 
+    set_seed(cfg.seed)
+    channel = SocialEoTTransform(cfg.extra["eot"], seed=cfg.seed)
+    jitter = (
+        AlignmentViews(cfg.seed)
+        if name in ("jitter", "jitter_grad", "residual_jitter", "combined")
+        else None
+    )
+    delta = torch.empty_like(x).uniform_(-1 / 255, 1 / 255)
+    for step in range(max(checkpoints)):
+        delta.requires_grad_(True)
+        current = (x + mask * delta).clamp(0, 1)
+        views = channel.sample_batch(current, cfg.eot_samples)
+        grad, norms, _ = proxy_direction(
+            model,
+            views,
+            [(face, refs)],
+            x,
+            delta,
+            jitter=jitter,
+            balance=name in ("balanced_grad", "jitter_grad", "combined"),
+            trace=step in (0, 1, 9, 24, 49),
+        )
+        if not grad.isfinite().all() or not grad.abs().sum() > 0:
+            raise FloatingPointError((key, step))
+        if traces is not None and step in (0, 1, 9, 24, 49):
+            for proxy, l1 in norms.items():
+                traces.append(
+                    {
+                        "sample": key,
+                        "step": step + 1,
+                        "proxy": proxy,
+                        "weighted_l1": l1,
+                        "share": l1 / sum(norms.values()),
+                    }
+                )
+        delta = (delta.detach() - cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps)
+        if name in ("repeat_mask", "residual_repeat"):
+            delta = (x + mask * delta).clamp(0, 1) - x
+        if step + 1 in checkpoints:
+            yield step + 1, tensor_to_pil(x + mask * delta)
+
+
+def run_variant(clean, out, name, device="cpu", keys=PAIR):
     if name not in VARIANTS:
         raise ValueError(name)
     cfg = ProtectorConfig.from_yaml(CONFIG)
@@ -63,45 +107,7 @@ def run_variant(clean, out, name, device="cpu", keys=PAIR):
             residual=name.startswith("residual") or name == "combined",
         )
         soft = (mask > 0) & (mask < 1)
-        set_seed(cfg.seed)
-        channel = SocialEoTTransform(cfg.extra["eot"], seed=cfg.seed)
-        jitter = (
-            AlignmentViews(cfg.seed)
-            if name in ("jitter", "jitter_grad", "residual_jitter", "combined")
-            else None
-        )
-        delta = torch.empty_like(x).uniform_(-1 / 255, 1 / 255)
-        for step in range(STEPS):
-            delta.requires_grad_(True)
-            current = (x + mask * delta).clamp(0, 1)
-            views = channel.sample_batch(current, cfg.eot_samples)
-            grad, norms, _ = proxy_direction(
-                model,
-                views,
-                [(face, refs)],
-                x,
-                delta,
-                jitter=jitter,
-                balance=name in ("balanced_grad", "jitter_grad", "combined"),
-                trace=step in (0, 1, 9, 24, 49),
-            )
-            if not grad.isfinite().all() or not grad.abs().sum() > 0:
-                raise FloatingPointError((key, step))
-            if step in (0, 1, 9, 24, 49):
-                for proxy, l1 in norms.items():
-                    traces.append(
-                        {
-                            "sample": key,
-                            "step": step + 1,
-                            "proxy": proxy,
-                            "weighted_l1": l1,
-                            "share": l1 / sum(norms.values()),
-                        }
-                    )
-            delta = (delta.detach() - cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps)
-            if name in ("repeat_mask", "residual_repeat"):
-                delta = (x + mask * delta).clamp(0, 1) - x
-        result = tensor_to_pil(x + mask * delta)
+        _, result = next(_trajectory(model, x, face, refs, mask, cfg, name, (STEPS,), traces, key))
         metrics = _visual(image, result, False)
         metrics.pop("lpips")
         if metrics["linf_actual"] > cfg.eps + 1e-6:
