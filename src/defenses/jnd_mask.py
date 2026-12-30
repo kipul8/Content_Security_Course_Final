@@ -40,7 +40,10 @@ def compute_td_jnd_map(image_tensor: torch.Tensor) -> torch.Tensor:
     return (luminance + texture - 0.3 * torch.minimum(luminance, texture)).clamp_min(0)
 
 
-def _add_face(mask, jnd, box, gamma, residual=False):
+FACE_POLICIES = ("fixed", "adaptive", "floor", "both")
+
+
+def _add_face(mask, jnd, box, gamma, residual=False, policy="fixed"):
     h, w = mask.shape[-2:]
     left, top, right, bottom = box
     x0, y0 = max(0, math.floor(left)), max(0, math.floor(top))
@@ -60,7 +63,20 @@ def _add_face(mask, jnd, box, gamma, residual=False):
         pos = torch.arange(length, device=mask.device) + 0.5
         return (torch.minimum(pos, length - pos) / max(1.0, 0.1 * length)).clamp_max(1)
 
-    soft = local * feather(y1 - y0)[:, None] * feather(x1 - x0) * gamma
+    vertical, horizontal = feather(y1 - y0)[:, None], feather(x1 - x0)
+    if residual and policy != "fixed":
+        # 只看原始硬掩膜和当前脸的 JND，避免多脸叠加时依赖处理顺序。
+        # 按脸框平均有效权重估计覆盖不足程度，不依赖身份标签或黑盒反馈。
+        potential = local * vertical * horizontal * gamma
+        mass = torch.where(hard, 1.0, potential).mean((-2, -1), keepdim=True)
+        if policy in ("adaptive", "both"):
+            # 权重低于 0.5 时，连续抬升低纹理区域，仍保留局部排序和 γ 上限。
+            exponent = (mass / 0.5).square().clamp(0.35, 1.0)
+            local = local.pow(exponent)
+        if policy in ("floor", "both"):
+            # 仅在有纹理的脸上给中心区域设权重下限；羽化后边缘仍平滑过渡。
+            local = torch.where(span > 1e-6, local.clamp_min(0.40), local)
+    soft = local * vertical * horizontal * gamma
     # 硬掩膜只有 0/1，取 max 等价于裁剪相加，重叠人脸也不会重复增益。
     patch = mask[..., y0:y1, x0:x1]
     patch.copy_(torch.maximum(patch, soft))
@@ -74,7 +90,10 @@ def build_face_aware_mask(
     use_face_aware: bool = True,
     *,
     residual: bool = False,
+    policy: str = "fixed",
 ) -> torch.Tensor:
+    if policy not in FACE_POLICIES or (policy != "fixed" and (not residual or gamma == 1)):
+        raise ValueError("Experimental face policies require residual=True and gamma < 1")
     if not 0 <= top_ratio <= 1 or not 0 <= gamma <= 1:
         raise ValueError("top_ratio and gamma must be in [0,1]")
     jnd = compute_td_jnd_map(image_tensor)
@@ -84,5 +103,5 @@ def build_face_aware_mask(
     if use_face_aware and gamma:
         for face in meta if isinstance(meta, list) else [meta]:
             if face and face.face_detected and face.bbox_xyxy is not None:
-                _add_face(mask, jnd, face.bbox_xyxy, gamma, residual)
+                _add_face(mask, jnd, face.bbox_xyxy, gamma, residual, policy)
     return mask

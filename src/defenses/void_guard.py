@@ -31,7 +31,7 @@ from src.defenses._guard_sd import GuardSurrogate
 from src.defenses.base import BaseDefense, ProtectionResult, ProtectorConfig
 from src.defenses.face_align_impl import MTCNNFaceAligner
 from src.defenses.id_loss import AlignmentViews, MultiProxyIDLoss, proxy_direction
-from src.defenses.jnd_mask import build_face_aware_mask
+from src.defenses.jnd_mask import FACE_POLICIES, build_face_aware_mask
 
 try:
     from src.defenses.eot_transforms import SocialEoTTransform
@@ -211,6 +211,7 @@ class VoidGuardDefense(BaseDefense):
             cfg.face_gamma,
             cfg.use_face_aware_mask,
             residual=_residual_mask(cfg),
+            policy=cfg.extra.get("face_policy", "fixed"),
         )
         channel = _channel(cfg)
         refs = []
@@ -299,6 +300,12 @@ def main(argv=None):
         choices=(0.4, 0.5, 0.6, 0.7),
         help="仅限 --combined-id 的面部增益对照；不改公共 YAML",
     )
+    parser.add_argument(
+        "--face-policy",
+        choices=FACE_POLICIES,
+        default="fixed",
+        help="仅 combined 实验：固定、自适应、权重下限或两者组合",
+    )
     parser.add_argument("--no-eot", action="store_true")
     parser.add_argument("--no-id-loss", action="store_true")
     parser.add_argument("--skip-existing", action="store_true")
@@ -315,6 +322,10 @@ def main(argv=None):
     cfg.use_eot &= not args.no_eot and method != "void_id"
     if (cfg.use_id_loss, cfg.use_eot) != (method != "void_eot", method != "void_id"):
         parser.error("开关与 --method-name 不一致，避免消融结果被错误标记")
+    if args.face_policy != "fixed":
+        if not args.combined_id or not cfg.use_face_aware_mask:
+            parser.error("实验掩膜策略要求 --combined-id 和人脸掩膜")
+        cfg.extra["face_policy"] = args.face_policy
     if args.face_gamma is not None:
         if not args.combined_id:
             parser.error("--face-gamma 需要 --combined-id")
