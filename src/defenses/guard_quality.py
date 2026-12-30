@@ -61,16 +61,16 @@ def _digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _load(out, key, cfg, signature):
+def _load(out, key, cfg, signature, *, steps=STEPS):
     record = out / f"w{cfg.lambda_id}" / Path(key).with_suffix(".json")
     info = json.loads(record.read_text(encoding="utf8"))
     if (
         info["input"] != signature
         or info["config"] != cfg.to_dict()
-        or len(info["points"]) != len(STEPS)
+        or len(info["points"]) != len(steps)
     ):
         raise ValueError("Stale or incomplete quality trajectory")
-    for step, point in zip(STEPS, info["points"]):
+    for step, point in zip(steps, info["points"]):
         path = out / label(cfg.lambda_id, step) / key
         if (
             point["step"] != step
@@ -82,11 +82,13 @@ def _load(out, key, cfg, signature):
     return info["points"]
 
 
-def _trajectory(defense, clean, out, key, cfg, landmarks):
+def _trajectory(defense, clean, out, key, cfg, landmarks, *, steps=STEPS):
+    if not steps or tuple(sorted(set(steps))) != steps or steps[0] < 1 or steps[-1] != cfg.num_steps:
+        raise ValueError("Checkpoints must increase through the final step")
     signature = _input_signature(clean / key, landmarks)
     record = out / f"w{cfg.lambda_id}" / Path(key).with_suffix(".json")
     if record.exists():
-        _load(out, key, cfg, signature)
+        _load(out, key, cfg, signature, steps=steps)
         return
     face = FaceBoxMeta(**landmarks)
     if not face.face_detected or not face.bbox_xyxy or len(face.landmarks_5pt) != 5:
@@ -95,7 +97,7 @@ def _trajectory(defense, clean, out, key, cfg, landmarks):
     points = []
 
     def save(step, snapshot, tensor, projections):
-        if step not in STEPS:
+        if step not in steps:
             return
         path = out / label(cfg.lambda_id, step) / key
         path.parent.mkdir(exist_ok=True, parents=True)
@@ -112,9 +114,9 @@ def _trajectory(defense, clean, out, key, cfg, landmarks):
     if not all(result.meta[k] for k in ("id_active", "eot_active", "normalize_loss_terms")):
         raise ValueError("Inactive joint branch")
     if (
-        len(points) != len(STEPS)
+        len(points) != len(steps)
         or result.protected_image.tobytes()
-        != read(out / label(cfg.lambda_id, max(STEPS)) / key).tobytes()
+        != read(out / label(cfg.lambda_id, max(steps)) / key).tobytes()
     ):
         raise ValueError("Incomplete trajectory or mismatched final snapshot")
     record.parent.mkdir(exist_ok=True, parents=True)

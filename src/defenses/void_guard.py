@@ -103,7 +103,30 @@ def _valid_floor(psnr, ssim):
     return math.isfinite(psnr) and psnr > 0 and 0 < ssim < 1
 
 
-def _quality_project(clean, x, mask, delta, floor):
+def _face_priority_map(x, faces):
+    """仅用于画质投影，不改变掩膜或 L∞ 上限。脸框边缘内侧 10% 线性羽化。"""
+    h, w = x.shape[-2:]
+    result = torch.zeros_like(x[:, :1])
+
+    def feather(length, start, end):
+        center = torch.arange(length, device=x.device, dtype=x.dtype) + 0.5
+        distance = torch.minimum(center - start, end - center)
+        return (distance / max(1.0, 0.1 * (end - start))).clamp(0, 1)
+
+    for face in faces:
+        if not face.face_detected or not face.bbox_xyxy:
+            continue
+        left, top, right, bottom = face.bbox_xyxy
+        if not all(map(math.isfinite, face.bbox_xyxy)):
+            raise ValueError("Invalid face box")
+        region = feather(h, top, bottom)[:, None] * feather(w, left, right)[None, :]
+        result = torch.maximum(result, region)
+    if not result.any():
+        raise ValueError("Face-priority projection requires a valid face box")
+    return result
+
+
+def _quality_project(clean, x, mask, delta, floor, *, priority=None):
     """在 PNG 像素空间检查画质；只缩小扰动，不二次叠加软掩膜。"""
     psnr, ssim = floor
     if not _valid_floor(psnr, ssim):
@@ -117,7 +140,12 @@ def _quality_project(clean, x, mask, delta, floor):
         scale = min(
             10 ** (min(0, m["psnr"] - psnr) / 20), math.sqrt((1 - ssim) / max(1 - m["ssim"], 1e-12))
         )
-        delta = delta * scale * (0.98 if not attempt else 0.90)
+        if priority is not None and attempt < 2:
+            # 前两轮优先收缩背景，脸中心仅承担 1/4 的收缩量。仍不达标则回退全局收缩。
+            factor = scale * (0.98 if not attempt else 0.90)
+            delta = delta * (factor + (1 - factor) * 0.75 * priority)
+        else:
+            delta = delta * scale * (0.98 if not attempt else 0.90)
     raise ValueError("Cannot satisfy quantized image quality floor")
 
 
@@ -135,6 +163,11 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel, *, on_step=
     combined = cfg.extra.get("combined_id", False)
     if combined and (not cfg.use_id_loss or channel is None or cfg.eot_samples < 2):
         raise ValueError("combined_id requires ID and at least two real EoT views")
+    priority = None
+    if cfg.extra.get("face_priority", False):
+        if not combined or floor is None:
+            raise ValueError("Face priority requires combined_id and a quality floor")
+        priority = _face_priority_map(x, [face for face, _ in references])
     jitter = AlignmentViews(cfg.seed) if combined and references else None
     for step in range(cfg.num_steps):
         t = torch.randint(sd.timesteps, (1,), device=x.device)
@@ -190,7 +223,7 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel, *, on_step=
             delta = (delta + cfg.step_size * grad.sign()).clamp(-cfg.eps, cfg.eps)
             delta = _project_delta(x, delta, mask, cfg)
             if floor is not None:
-                delta, adjusted = _quality_project(clean, x, mask, delta, floor)
+                delta, adjusted = _quality_project(clean, x, mask, delta, floor, priority=priority)
                 projections += int(adjusted)
             if score.item() > best[partition]:
                 best[partition] = score.item()
@@ -347,6 +380,7 @@ def main(argv=None):
         metavar=("PSNR", "SSIM"),
         help="仅 combined 实验：每步限制 8 位发布图画质，例如 33 0.92",
     )
+    parser.add_argument("--face-priority", action="store_true", help="画质约束实验：优先收缩背景扰动")
     parser.add_argument("--low-vram", action="store_true", help="CPU 文本条件与 GPU 梯度检查点")
     parser.add_argument("--joint-model-root", type=Path, help="本地 sd15/、blip/ 的父目录")
     parser.add_argument("--no-eot", action="store_true")
@@ -374,6 +408,10 @@ def main(argv=None):
         if not args.combined_id:
             parser.error("--face-gamma 需要 --combined-id")
         cfg.face_gamma = args.face_gamma
+    if args.face_priority:
+        if args.quality_floor is None:
+            parser.error("--face-priority 需要 --quality-floor")
+        cfg.extra["face_priority"] = True
     if args.quality_floor is not None:
         if not args.combined_id or not _valid_floor(*args.quality_floor):
             parser.error("--quality-floor 需要 --combined-id、PSNR > 0 和 0 < SSIM < 1")
