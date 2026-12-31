@@ -161,8 +161,8 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel, *, on_step=
     floor = cfg.extra.get("quality_floor")
     clean = tensor_to_pil(x) if floor is not None else None
     combined = cfg.extra.get("combined_id", False)
-    if combined and (not cfg.use_id_loss or channel is None or cfg.eot_samples < 2):
-        raise ValueError("combined_id requires ID and at least two real EoT views")
+    if combined and (not cfg.use_id_loss or cfg.use_eot != (channel is not None) or cfg.eot_samples < 2):
+        raise ValueError("combined_id requires ID, two views and the requested EoT state")
     priority = None
     if cfg.extra.get("face_priority", False):
         if not combined or floor is None:
@@ -174,7 +174,11 @@ def _optimize(x, mask, cfg, sd, text, identity, references, channel, *, on_step=
         partition = int(t.item()) * len(best) // sd.timesteps
         delta.requires_grad_(True)
         current = (x + mask * delta).clamp(0, 1)
-        samples = channel.sample_batch(current, cfg.eot_samples) if channel else [current]
+        if channel is not None:
+            samples = channel.sample_batch(current, cfg.eot_samples)
+        else:
+            # void_id 只消融社交变换；保留两次 SD 采样与第二个身份对齐视角。
+            samples = [current] * (cfg.eot_samples if combined else 1)
         gradient = torch.zeros_like(current)
         score = x.new_zeros(())
         # 零扰动且直通时余弦在极值点，第二步也记录，避免用 0 梯度标定。
@@ -359,7 +363,7 @@ def main(argv=None):
     parser.add_argument(
         "--combined-id",
         action="store_true",
-        help="仅 void_guard 实验：单次剩余区域软掩膜、配对平移、代理梯度平衡",
+        help="void_guard 或 void_id：单次剩余区域软掩膜、配对平移、代理梯度平衡",
     )
     parser.add_argument(
         "--face-gamma",
@@ -418,8 +422,8 @@ def main(argv=None):
         cfg.extra["quality_floor"] = args.quality_floor
         cfg.extra["record_grad_norms"] = False
     if args.combined_id:
-        if method != "void_guard" or SocialEoTTransform is None or cfg.eot_samples < 2:
-            parser.error("--combined-id 仅用于有真实多视角 EoT 的 void_guard 联合实验")
+        if not cfg.use_id_loss or cfg.eot_samples < 2 or (cfg.use_eot and SocialEoTTransform is None):
+            parser.error("--combined-id 需要身份项和至少两个视角；开启 EoT 时必须使用真实变换")
         cfg.extra["combined_id"] = True
     if args.residual_mask and cfg.use_id_loss:
         cfg.extra["residual_mask"] = True

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import time
 from pathlib import Path
 
 from src.common.face_align import FaceBoxMeta
@@ -82,7 +83,7 @@ def _load(out, key, cfg, signature, *, steps=STEPS):
     return info["points"]
 
 
-def _trajectory(defense, clean, out, key, cfg, landmarks, *, steps=STEPS):
+def _trajectory(defense, clean, out, key, cfg, landmarks, *, steps=STEPS, timed=False):
     if not steps or tuple(sorted(set(steps))) != steps or steps[0] < 1 or steps[-1] != cfg.num_steps:
         raise ValueError("Checkpoints must increase through the final step")
     signature = _input_signature(clean / key, landmarks)
@@ -97,6 +98,10 @@ def _trajectory(defense, clean, out, key, cfg, landmarks, *, steps=STEPS):
     points = []
 
     def save(step, snapshot, tensor, projections):
+        if timed:
+            elapsed = time.perf_counter() - start
+            if step == 1 or step in steps or step % 10 == 0:
+                print(f"{key} step={step}/{steps[-1]} elapsed={elapsed:.1f}s", flush=True)
         if step not in steps:
             return
         path = out / label(cfg.lambda_id, step) / key
@@ -107,9 +112,12 @@ def _trajectory(defense, clean, out, key, cfg, landmarks, *, steps=STEPS):
         points.append(
             {"step": step, "snapshot": snapshot, "projections": projections, "png": _digest(path)}
         )
+        if timed:
+            points[-1]["elapsed_sec"] = elapsed
         print(cfg.lambda_id, key, step, "TPOS", snapshot, "projected", projections, m, flush=True)
 
     print("Start", cfg.lambda_id, key, flush=True)
+    start = time.perf_counter()
     result = defense._protect(original, cfg, face, on_step=save)
     if not all(result.meta[k] for k in ("id_active", "eot_active", "normalize_loss_terms")):
         raise ValueError("Inactive joint branch")
