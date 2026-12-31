@@ -1,0 +1,7 @@
+attack_type,channel,method,mode,num_images,fdfr,ism_mean,fid,brisque
+lora_mimicry,clean,clean,default,18,0.0000,0.4253,116.0028,10.8699
+lora_mimicry,clean,photoguard,light,18,0.0000,0.3145,145.0134,37.3982
+lora_mimicry,clean,void,light,18,0.9444,-0.0119,411.6102,100.6062
+transfer_blackbox,clean,clean,default,36,0.0556,0.0204,239.7143,12.9719
+transfer_blackbox,clean,photoguard,light,36,0.3889,0.0090,295.0576,39.6508
+transfer_blackbox,clean,void,light,36,0.8056,0.0067,487.9260,81.9668
