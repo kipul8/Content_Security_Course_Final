@@ -296,7 +296,10 @@ def test_void_eot_contract(scratch, monkeypatch):
             calls.append(cfg)
             assert cfg.use_eot and not cfg.use_id_loss and not cfg.use_face_aware_mask
             return ProtectionResult(
-                image, image, {"elapsed_sec": 1.23}, {"caption": "test", "face_detected": True}
+                image,
+                image,
+                {"elapsed_sec": 1.23, "psnr": 33.0, "ssim": 0.92},
+                {"eot_active": True, "id_active": False},
             )
 
     monkeypatch.setitem(
@@ -305,9 +308,38 @@ def test_void_eot_contract(scratch, monkeypatch):
     for _ in range(2):
         exp.make_void_eot(clean, root, proto, "cpu")
     assert len(calls) == 1
+    cfg = calls[0]
+    assert cfg.mode == "balanced" and cfg.num_steps == 50
+    assert cfg.eps == pytest.approx(12 / 255)
+    assert cfg.step_size == pytest.approx(1.5 / 255)
+    assert (cfg.lambda_eua, cfg.lambda_gsc, cfg.lambda_id) == (10, 1, 0)
+    assert (cfg.eot_samples, cfg.tpos_partitions, cfg.seed) == (2, 4, 42)
+    assert cfg.extra["quality_floor"] == [33.0, 0.92]
+    assert cfg.extra["residual_mask"] and cfg.extra["surrogate"]["low_vram"]
+    assert not cfg.extra["combined_id"] and not cfg.extra["face_priority"]
+    assert not cfg.extra["id_proxies"]["enabled"]
     group = root / "protected/void_eot/balanced/id_01"
     assert (group / "img_01_diff10x.png").is_file()
-    assert json.loads((group / "img_01_meta.json").read_text())["method"] == "void_eot"
+    meta = group / "img_01_meta.json"
+    previous = json.loads(meta.read_text(encoding="utf8"))
+    assert previous["method"] == "void_eot"
+    previous["config"]["num_steps"] = 300
+    meta.write_text(json.dumps(previous), encoding="utf8")
+    exp.make_void_eot(clean, root, proto, "cpu")
+    assert len(calls) == 2
+    assert json.loads(meta.read_text(encoding="utf8"))["config"]["num_steps"] == 50
+
+    original = Guard.protect
+
+    def invalid(self, image, cfg):
+        result = original(self, image, cfg)
+        result.metrics["ssim"] = 0.91
+        return result
+
+    monkeypatch.setattr(Guard, "protect", invalid)
+    with pytest.raises(ValueError, match="quality floor"):
+        exp.make_void_eot(clean, scratch / "bad", proto, "cpu")
+    assert not list((scratch / "bad").rglob("*.png"))
 
 
 def test_csv_schema_is_frozen():
@@ -411,6 +443,7 @@ def test_face_app_torch_device(monkeypatch):
             self.providers = kw["providers"]
 
         def prepare(self, **kw):
+            assert kw["det_size"] == (512, 512) and kw["det_thresh"] == 0.5
             seen.append(kw["ctx_id"])
 
     monkeypatch.setitem(sys.modules, "insightface.app", SimpleNamespace(FaceAnalysis=App))
@@ -451,3 +484,59 @@ def test_filtered_prompt_survives_later_interruption(scratch, monkeypatch):
     run()
     assert calls == [42, 43, 43, 44]
     assert len(next(iter(dm.attack_groups(scratch / "attacks").values()))) == 2
+
+
+def test_balanced_baselines_and_detection_cache(scratch, monkeypatch):
+    clean = scratch / "clean"
+    name = "id_01/img_01.png"
+    save_png(sample(), clean / name)
+    for method in ("photoguard", "void"):
+        save_png(sample(3), scratch / "protected" / method / "balanced" / name)
+    proto = load_yaml(PROTOCOL)
+    proto["dataset"].update(num_identities=1, single_image_eval_per_id=1)
+    calls = []
+
+    class Runner:
+        def run(self, inputs, cfg):
+            calls.append(cfg.seed)
+            return inputs
+
+    monkeypatch.setattr(exp, "_runner", lambda *_: Runner())
+    monkeypatch.setattr(dm, "face_app", Faces)
+    monkeypatch.setattr(dm, "compute_brisque", lambda ims: 1.0)
+    monkeypatch.setattr(vm, "_lpips", lambda: lambda x, y: (x - y).abs())
+
+    def run():
+        exp.run_attacks(
+            clean,
+            scratch,
+            proto,
+            ["faceid_swap"],
+            ["clean", "photoguard", "void"],
+            ["clean"],
+            modes=["default", "balanced"],
+        )
+
+    run()
+    run()
+    assert len(calls) == 9
+    dest = exp.summarize(clean, scratch)
+    rows = read(dest / "ablation_tradeoff.csv")
+    assert len(rows) == 1 and rows[0]["eps"] == "0.0471"
+    marker = scratch / "attacks/faceid_swap/clean/void/balanced/id_01/img_01_run.json"
+    record = json.loads(marker.read_text(encoding="utf8"))
+    assert record.pop("face_det_size") == 512
+    marker.write_text(json.dumps(record), encoding="utf8")
+    run()
+    assert len(calls) == 12
+    cache = marker.parent.parent / "_scores.json"
+    assert json.loads(cache.read_text(encoding="utf8"))["face_det_size"] == 512
+    exp.summarize(clean, scratch)
+    record = json.loads(cache.read_text(encoding="utf8"))
+    record["face_det_size"] = 640
+    record["scores"]["ism_mean"] = -1.0
+    cache.write_text(json.dumps(record), encoding="utf8")
+    exp.summarize(clean, scratch)
+    refreshed = json.loads(cache.read_text(encoding="utf8"))
+    assert refreshed["face_det_size"] == 512
+    assert refreshed["scores"]["ism_mean"] == pytest.approx(1.0)

@@ -8,6 +8,7 @@ import numpy as np
 
 from src.attacks.base import AttackConfig
 
+FACE_DET_SIZE = 512
 SD15 = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 
 
@@ -76,7 +77,11 @@ def face_app(device="cpu", pack="buffalo_l"):
     if gpu:
         providers.insert(0, ("CUDAExecutionProvider", {"device_id": index}))
     app = FaceAnalysis(name=pack, allowed_modules=["detection", "recognition"], providers=providers)
-    app.prepare(ctx_id=index if gpu else -1, det_size=(640, 640))
+    app.prepare(
+        ctx_id=index if gpu else -1,
+        det_size=(FACE_DET_SIZE, FACE_DET_SIZE),
+        det_thresh=0.5,
+    )
     return app
 
 

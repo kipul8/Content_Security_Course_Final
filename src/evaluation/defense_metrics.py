@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from src.attacks.c_runtime import embedding, face_app
+from src.attacks.c_runtime import FACE_DET_SIZE, embedding, face_app
 from src.evaluation.c_io import images, read_json, read_rgb, write_json, write_table
 
 
@@ -193,7 +193,7 @@ def evaluate_attack_dir(
         cache = root.joinpath(*key, "_scores.json")
         stamp = [[str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in refs + files]
         record = read_json(cache) if cache.is_file() else {}
-        if record.get("inputs") != stamp:
+        if record.get("inputs") != stamp or record.get("face_det_size") != FACE_DET_SIZE:
             if files:
                 scores = _score_group(files, clean, face_app())
             else:
@@ -204,7 +204,7 @@ def evaluate_attack_dir(
                     "fid": None,
                     "brisque": None,
                 }
-            record = {"inputs": stamp, "scores": scores}
+            record = {"inputs": stamp, "scores": scores, "face_det_size": FACE_DET_SIZE}
             write_json(record, cache)
         attack, channel, method, mode = key
         rows.append(

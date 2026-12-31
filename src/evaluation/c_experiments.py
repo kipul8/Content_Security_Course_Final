@@ -11,7 +11,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from statistics import fmean
 
-from src.attacks.c_runtime import SafetyFiltered, SourceFaceMissing, build_attack_config
+from src.attacks.c_runtime import (
+    FACE_DET_SIZE,
+    SafetyFiltered,
+    SourceFaceMissing,
+    build_attack_config,
+)
 from src.common.io_utils import load_yaml, set_seed
 from src.defenses.base import ProtectorConfig
 from src.evaluation.c_io import (
@@ -47,19 +52,36 @@ def _sources(clean, protocol, single=False):
         yield folder.name, files[:per_id]
 
 
+def void_eot_config() -> ProtectorConfig:
+    """对齐 B 的 24e1c8a 全图画质候选组，保留 balanced 的预算、步长、EoT 和种子。"""
+    cfg = ProtectorConfig.from_yaml(PROTOCOL.with_name("void_guard_modes.yaml"), mode="balanced")
+    cfg.extra.update(
+        quality_floor=[33.0, 0.92],
+        combined_id=False,
+        face_priority=False,
+        # B 的联合组由 combined_id 隐式启用单次投影，消融组需独立设置。
+        residual_mask=True,
+        record_grad_norms=False,
+    )
+    cfg.extra["surrogate"]["low_vram"] = True
+    cfg.extra["id_proxies"]["enabled"] = False
+    return replace(
+        cfg,
+        num_steps=50,
+        use_id_loss=False,
+        lambda_id=0.0,
+        use_face_aware_mask=False,
+        use_eot=True,
+    )
+
+
 def make_void_eot(clean, root, protocol, device="cuda"):
     """运行 B 的统一优化器，禁用身份损失和人脸增强掩膜，仅增加 EoT。"""
     # 优化器支持缺少 EoT 时回退。正式跑批先显式检查本地模块可正常导入。
     from src.defenses.eot_transforms import SocialEoTTransform
     from src.defenses.void_guard import VoidGuardDefense
 
-    cfg = replace(
-        ProtectorConfig.from_yaml(PROTOCOL.with_name("void_guard_modes.yaml")),
-        use_id_loss=False,
-        lambda_id=0.0,
-        use_face_aware_mask=False,
-        use_eot=True,
-    )
+    cfg = void_eot_config()
     SocialEoTTransform(cfg.extra["eot"], seed=cfg.seed)
     guard = VoidGuardDefense(device=device)
     for identity, paths in _sources(clean, protocol):
@@ -75,6 +97,11 @@ def make_void_eot(clean, root, protocol, device="cuda"):
             ):
                 continue
             result = guard.protect(read_rgb(path), cfg)
+            if result.meta.get("eot_active") is not True or result.meta.get("id_active") is not False:
+                raise RuntimeError(f"{path}: expected active EoT and disabled identity loss")
+            psnr, ssim = cfg.extra["quality_floor"]
+            if not (result.metrics["psnr"] >= psnr and result.metrics["ssim"] >= ssim):
+                raise ValueError(f"{path}: VOID-EoT quality floor not met")
             save_png(result.protected_image, dst)
             save_png(result.perturbation_vis, dst.with_name(dst.stem + "_diff10x.png"))
             write_json(
@@ -134,6 +161,8 @@ def _run_batch(runner, cfg, paths, folder, transform, variant, base, method, mod
         "channel": transform.cfg,
         "files": [[str(p.resolve()), p.stat().st_size, p.stat().st_mtime_ns] for p in source_files],
     }
+    if cfg.attack_type == "faceid_swap":
+        stamp["face_det_size"] = FACE_DET_SIZE
     pending = folder / f"{prefix}_pending.json"
     saved = read_json(marker) if marker.is_file() else {}
     valid = all(saved.get(k) == v for k, v in stamp.items())
@@ -210,8 +239,12 @@ def run_attacks(
         for ch in channels:
             for variant, transform in _variants(root, protocol, ch, sweep):
                 for method in methods:
-                    for mode in MODES[method]:
-                        selected = modes.get(method) if isinstance(modes, dict) else modes
+                    selected = modes.get(method) if isinstance(modes, dict) else modes
+                    available = MODES[method]
+                    # A 原协议默认 light，显式指定 balanced 时才加入同预算对照。
+                    if method in ("photoguard", "void") and selected and "balanced" in selected:
+                        available = [*available, "balanced"]
+                    for mode in available:
                         if selected and mode not in selected:
                             continue
                         for identity, files in sources:
@@ -277,7 +310,9 @@ def summarize(clean, root):
             raise ValueError(f"Missing visual metrics for {method}/{mode}")
         means = {k: fmean(float(s[k]) for s in scores) for k in ("psnr", "ssim", "lpips")}
         cfg = ProtectorConfig.from_yaml(
-            PROTOCOL.with_name("void_base.yaml" if method == "void" else "void_guard_modes.yaml"),
+            PROTOCOL.with_name(
+                "void_base.yaml" if (method, mode) == ("void", "light") else "void_guard_modes.yaml"
+            ),
             mode=mode,
         )
         flags = {
@@ -329,7 +364,7 @@ def build_gallery(clean, root, cache="data/demo_cache", protocol=None):
             }
             for label, group in (
                 ("unprotected", "clean/default"),
-                ("void", "void/light"),
+                ("void", "void/balanced" if (base / "void/balanced").is_dir() else "void/light"),
                 ("void_guard", "void_guard/balanced"),
             ):
                 files["attack_" + label] = base / group / identity / "sample_p0_s0.png"
