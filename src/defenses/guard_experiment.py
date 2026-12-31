@@ -154,7 +154,7 @@ def preflight(clean, dev, device="cpu"):
     return rows
 
 
-def id_probe(clean, dev, device="cuda", steps=50, *, use_eot=False, transfer=None, keys=PAIR):
+def id_probe(clean, dev, device="cuda", steps=300, *, use_eot=False, transfer=None, keys=PAIR):
     """只优化身份项，绝不把代理分数当作黑盒 ISM。"""
     cfg = ProtectorConfig.from_yaml(CONFIG)
     set_seed(cfg.seed)
@@ -329,7 +329,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--audit-detection", action="store_true", help="核对 36 张原图的 buffalo_l 检出数"
     )
-    parser.add_argument("--probe", action="store_true", help="额外运行 50 步真实三代理身份验证")
+    parser.add_argument("--probe", action="store_true", help="额外运行 300 步真实三代理身份验证")
     parser.add_argument(
         "--blackbox",
         action="store_true",
@@ -339,6 +339,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     clean = import_package(args.zip, args.root)
     dev = args.root / "outputs/b_dev"
+    if args.probe:
+        dev = dev / "probe_300"
     print(preflight(clean, dev, args.device))
     if args.probe:
         from src.defenses.guard_weights import prepare
@@ -352,6 +354,6 @@ if __name__ == "__main__":
         for method in BASELINES:
             groups[method] = args.root / "outputs/protected" / method / "balanced"
         if args.probe:
-            groups["id_only_50"] = dev / "id_probe"
+            groups["id_only_300"] = dev / "id_probe"
         report = dev / ("probe_ism.csv" if args.probe else "baseline_ism.csv")
         print(blackbox(clean, groups, report))

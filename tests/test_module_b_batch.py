@@ -116,6 +116,8 @@ class TestBatch(unittest.TestCase):
             record.write_text(
                 json.dumps({"input": "sig", "points": points, "config": cfg.to_dict()})
             )
+            # 正式续跑只校验 300 步终点，不能依赖或回退到中间图片。
+            (root / batch.q.label(300, 50) / key).unlink()
             image, info = batch._reuse(root, key, cfg, "sig")
             self.assertEqual(image.getpixel((0, 0)), (130, 130, 130))
             self.assertEqual(info["snapshot_step"], 299)
@@ -134,6 +136,11 @@ class TestBatch(unittest.TestCase):
             paths[1].write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 batch._read_complete(paths, "void_guard", cfg, "sig")
+            record.write_text(
+                json.dumps({"input": "sig", "points": points[:1], "config": cfg.to_dict()})
+            )
+            with self.assertRaises(ValueError):
+                batch._reuse(root, key, cfg, "sig")
             cfg.num_steps = 50
             with self.assertRaises(ValueError):
                 batch._reuse(root, key, cfg, "sig")

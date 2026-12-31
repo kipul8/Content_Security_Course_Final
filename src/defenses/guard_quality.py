@@ -62,16 +62,16 @@ def _digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _load(out, key, cfg, signature, *, steps=STEPS):
+def _load(out, key, cfg, signature, *, steps=STEPS, final_only=False):
     record = out / f"w{cfg.lambda_id}" / Path(key).with_suffix(".json")
     info = json.loads(record.read_text(encoding="utf8"))
-    if (
-        info["input"] != signature
-        or info["config"] != cfg.to_dict()
-        or len(info["points"]) != len(steps)
-    ):
+    # 正式跑批只认证最后一步，不依赖开发期保存的中间图片；对照评分仍校验完整轨迹。
+    if final_only:
+        steps = (cfg.num_steps,)
+    points = info["points"][-1:] if final_only else info["points"]
+    if info["input"] != signature or info["config"] != cfg.to_dict() or len(points) != len(steps):
         raise ValueError("Stale or incomplete quality trajectory")
-    for step, point in zip(steps, info["points"]):
+    for step, point in zip(steps, points):
         path = out / label(cfg.lambda_id, step) / key
         if (
             point["step"] != step
@@ -80,7 +80,7 @@ def _load(out, key, cfg, signature, *, steps=STEPS):
             or point["png"] != _digest(path)
         ):
             raise ValueError("Invalid snapshot: " + str(path))
-    return info["points"]
+    return points
 
 
 def _trajectory(defense, clean, out, key, cfg, landmarks, *, steps=STEPS, timed=False):

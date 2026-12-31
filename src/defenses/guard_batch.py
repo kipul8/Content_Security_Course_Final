@@ -17,7 +17,6 @@ from src.defenses._guard_sd import configure_runtime
 from src.defenses.base import ProtectorConfig
 from src.defenses.guard_experiment import CONFIG, KEYS, _write_csv, read
 from src.defenses.guard_quality_validation import VALIDATION
-from src.defenses.guard_step_compare import STEPS, WEIGHT
 from src.defenses.void_guard import (
     SocialEoTTransform,
     VoidGuardDefense,
@@ -32,6 +31,7 @@ JOBS = (
     ("void_guard", "strong"),
 )
 FORMAL_STEPS = 300
+FORMAL_LAMBDA_ID = 300
 
 
 def formal_config(method, mode, model_root=q.MODEL_ROOT):
@@ -43,7 +43,7 @@ def formal_config(method, mode, model_root=q.MODEL_ROOT):
     cfg.num_steps = FORMAL_STEPS
     cfg.use_eot = method == "void_guard"
     cfg.face_gamma = 0.7
-    cfg.lambda_id = WEIGHT
+    cfg.lambda_id = FORMAL_LAMBDA_ID
     cfg.extra.update(
         combined_id=True,
         face_policy="both",
@@ -96,7 +96,8 @@ def _validate(meta, method, cfg, signature):
     m = meta["metrics"]
     floor = cfg.extra["quality_floor"]
     if not (
-        meta["method"] == method
+        cfg.num_steps == FORMAL_STEPS
+        and meta["method"] == method
         and meta["mode"] == cfg.mode
         and meta["config"] == cfg.to_dict()
         and meta["input_sha256"] == signature
@@ -150,9 +151,9 @@ def _save(paths, original, protected, info, method, cfg, signature):
 
 def _reuse(folder, key, cfg, signature):
     # _trajectory 已在写记录前验证最终发布图与算法返回值一致，且 ID、EoT、归一化均启用。
-    if cfg.num_steps != STEPS[-1] or cfg.mode != "balanced" or not cfg.use_eot:
+    if cfg.num_steps != FORMAL_STEPS or cfg.mode != "balanced" or not cfg.use_eot:
         raise ValueError("Only the final balanced trajectory can be reused")
-    point = q._load(folder, key, cfg, signature, steps=STEPS)[-1]
+    point = q._load(folder, key, cfg, signature, final_only=True)[0]
     image = read(folder / q.label(cfg.lambda_id, cfg.num_steps) / key)
     info = {
         "mode": cfg.mode,
@@ -171,7 +172,7 @@ def _reuse(folder, key, cfg, signature):
 
 def _progress(label, steps):
     def log(step, snapshot, tensor, projections):
-        if step % 50 == 0:
+        if step == 1 or step % 30 == 0:
             print(f"{label} {step}/{steps} TPOS={snapshot}", flush=True)
 
     return log
@@ -195,10 +196,14 @@ def run(clean, root, model_root, *, stage, reuse=None):
             flush=True,
         )
         rows = []
-        keys = ordered
+        ready = set()
         if reuse is not None and (method, mode) == JOBS[0]:
-            keys = sorted(keys, key=lambda k: k not in VALIDATION)
-        for key in keys:
+            ready = {
+                key
+                for key in VALIDATION
+                if (reuse / f"w{cfg.lambda_id}" / Path(key).with_suffix(".json")).is_file()
+            }
+        for key in sorted(ordered, key=lambda k: k not in ready):
             signature = _input_signature(clean / key, cache[key])
             paths = _paths(root, method, mode, key)
             if paths[-1].exists() or stage == "verify":
@@ -207,7 +212,7 @@ def run(clean, root, model_root, *, stage, reuse=None):
                 continue
             else:
                 original = read(clean / key)
-                if reuse is not None and (method, mode) == JOBS[0] and key in VALIDATION:
+                if key in ready:
                     protected, info = _reuse(reuse, key, cfg, signature)
                 else:
                     if guard is None:
@@ -250,7 +255,9 @@ if __name__ == "__main__":
     parser.add_argument("--input-dir", type=Path, default=Path("data/clean_faces"))
     parser.add_argument("--output-root", type=Path, default=Path("outputs"))
     parser.add_argument("--model-root", type=Path, default=q.MODEL_ROOT)
-    parser.add_argument("--reuse-comparison", type=Path, help="复用已校验的 6 份同配置 300 步终点")
+    parser.add_argument(
+        "--reuse-comparison", type=Path, help="只复用已校验的同配置 300 步终点，其余从头运行"
+    )
     args = parser.parse_args()
     run(
         args.input_dir,
