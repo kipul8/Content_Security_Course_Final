@@ -309,7 +309,7 @@ def test_void_eot_contract(scratch, monkeypatch):
         exp.make_void_eot(clean, root, proto, "cpu")
     assert len(calls) == 1
     cfg = calls[0]
-    assert cfg.mode == "balanced" and cfg.num_steps == 50
+    assert cfg.mode == "balanced" and cfg.num_steps == 300
     assert cfg.eps == pytest.approx(12 / 255)
     assert cfg.step_size == pytest.approx(1.5 / 255)
     assert (cfg.lambda_eua, cfg.lambda_gsc, cfg.lambda_id) == (10, 1, 0)
@@ -323,11 +323,11 @@ def test_void_eot_contract(scratch, monkeypatch):
     meta = group / "img_01_meta.json"
     previous = json.loads(meta.read_text(encoding="utf8"))
     assert previous["method"] == "void_eot"
-    previous["config"]["num_steps"] = 300
+    previous["config"]["num_steps"] = 50
     meta.write_text(json.dumps(previous), encoding="utf8")
     exp.make_void_eot(clean, root, proto, "cpu")
     assert len(calls) == 2
-    assert json.loads(meta.read_text(encoding="utf8"))["config"]["num_steps"] == 50
+    assert json.loads(meta.read_text(encoding="utf8"))["config"]["num_steps"] == 300
 
     inactive = json.loads(meta.read_text(encoding="utf8"))
     inactive["eot_active"] = False
