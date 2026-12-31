@@ -53,8 +53,10 @@ def _sources(clean, protocol, single=False):
 
 
 def void_eot_config() -> ProtectorConfig:
-    """对齐 B 的 24e1c8a 全图画质候选组，保留 balanced 的预算、步长、EoT 和种子。"""
+    """沿用 B ed62e42 正式 balanced 配置，关闭身份项和人脸优先投影。"""
     cfg = ProtectorConfig.from_yaml(PROTOCOL.with_name("void_guard_modes.yaml"), mode="balanced")
+    if cfg.num_steps != 300 or cfg.eot_samples != 2 or not cfg.use_eot:
+        raise ValueError("Formal balanced VOID-EoT requires 300 steps and two active EoT views")
     cfg.extra.update(
         quality_floor=[33.0, 0.92],
         combined_id=False,
@@ -67,7 +69,6 @@ def void_eot_config() -> ProtectorConfig:
     cfg.extra["id_proxies"]["enabled"] = False
     return replace(
         cfg,
-        num_steps=50,
         use_id_loss=False,
         lambda_id=0.0,
         use_face_aware_mask=False,
@@ -84,36 +85,39 @@ def make_void_eot(clean, root, protocol, device="cuda"):
     cfg = void_eot_config()
     SocialEoTTransform(cfg.extra["eot"], seed=cfg.seed)
     guard = VoidGuardDefense(device=device)
-    for identity, paths in _sources(clean, protocol):
-        for path in paths:
-            dst = Path(root) / "protected" / "void_eot" / cfg.mode / identity / path.name
-            meta = dst.with_name(dst.stem + "_meta.json")
-            if (
-                dst.exists()
-                and dst.with_name(dst.stem + "_diff10x.png").is_file()
-                and meta.exists()
-                and read_json(meta).get("config") == cfg.to_dict()
-                and dst.stat().st_mtime_ns >= path.stat().st_mtime_ns
-            ):
-                continue
-            result = guard.protect(read_rgb(path), cfg)
-            if result.meta.get("eot_active") is not True or result.meta.get("id_active") is not False:
-                raise RuntimeError(f"{path}: expected active EoT and disabled identity loss")
-            psnr, ssim = cfg.extra["quality_floor"]
-            if not (result.metrics["psnr"] >= psnr and result.metrics["ssim"] >= ssim):
-                raise ValueError(f"{path}: VOID-EoT quality floor not met")
-            save_png(result.protected_image, dst)
-            save_png(result.perturbation_vis, dst.with_name(dst.stem + "_diff10x.png"))
-            write_json(
-                {
-                    **result.meta,
-                    "config": cfg.to_dict(),
-                    "metrics": result.metrics,
-                    "method": "void_eot",
-                    "mode": cfg.mode,
-                },
-                meta,
-            )
+    # 与 B 同序，先完成每个身份的第 1、2 张，供单图攻击使用。
+    jobs = [(identity, path) for identity, paths in _sources(clean, protocol) for path in paths]
+    for identity, path in sorted(jobs, key=lambda job: (job[1].name, job[0])):
+        dst = Path(root) / "protected" / "void_eot" / cfg.mode / identity / path.name
+        meta = dst.with_name(dst.stem + "_meta.json")
+        saved = read_json(meta) if meta.is_file() else {}
+        if (
+            dst.exists()
+            and dst.with_name(dst.stem + "_diff10x.png").is_file()
+            and saved.get("config") == cfg.to_dict()
+            and saved.get("eot_active") is True
+            and saved.get("id_active") is False
+            and dst.stat().st_mtime_ns >= path.stat().st_mtime_ns
+        ):
+            continue
+        result = guard.protect(read_rgb(path), cfg)
+        if result.meta.get("eot_active") is not True or result.meta.get("id_active") is not False:
+            raise RuntimeError(f"{path}: expected active EoT and disabled identity loss")
+        psnr, ssim = cfg.extra["quality_floor"]
+        if not (result.metrics["psnr"] >= psnr and result.metrics["ssim"] >= ssim):
+            raise ValueError(f"{path}: VOID-EoT quality floor not met")
+        save_png(result.protected_image, dst)
+        save_png(result.perturbation_vis, dst.with_name(dst.stem + "_diff10x.png"))
+        write_json(
+            {
+                **result.meta,
+                "config": cfg.to_dict(),
+                "metrics": result.metrics,
+                "method": "void_eot",
+                "mode": cfg.mode,
+            },
+            meta,
+        )
 
 
 def _runner(attack, cfg, device):
