@@ -53,10 +53,10 @@ def _sources(clean, protocol, single=False):
 
 
 def void_eot_config() -> ProtectorConfig:
-    """沿用 B ed62e42 正式 balanced 配置，关闭身份项和人脸优先投影。"""
+    """沿用 B ed62e42 的 balanced 预算与双视图配置，C 独立覆盖为 50 步。"""
     cfg = ProtectorConfig.from_yaml(PROTOCOL.with_name("void_guard_modes.yaml"), mode="balanced")
-    if cfg.num_steps != 300 or cfg.eot_samples != 2 or not cfg.use_eot:
-        raise ValueError("Formal balanced VOID-EoT requires 300 steps and two active EoT views")
+    if cfg.eot_samples != 2 or not cfg.use_eot:
+        raise ValueError("Balanced VOID-EoT requires two active EoT views")
     cfg.extra.update(
         quality_floor=[33.0, 0.92],
         combined_id=False,
@@ -69,6 +69,7 @@ def void_eot_config() -> ProtectorConfig:
     cfg.extra["id_proxies"]["enabled"] = False
     return replace(
         cfg,
+        num_steps=50,
         use_id_loss=False,
         lambda_id=0.0,
         use_face_aware_mask=False,
