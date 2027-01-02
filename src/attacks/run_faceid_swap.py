@@ -29,13 +29,24 @@ class FaceIDSwapRunner(BaseAttackRunner):
         dtype = model_dtype(self.device, cfg)
         adapter = cfg.extra.get("adapter_id", "h94/IP-Adapter-FaceID")
         weight = cfg.extra.get("weight_name", "ip-adapter-faceid_sd15.bin")
-        key = (adapter, weight, dtype)
+        scheduler = cfg.extra.get("scheduler")
+        if scheduler not in (None, "DDIM"):
+            raise ValueError(f"Unsupported FaceID scheduler: {scheduler}")
+        options = cfg.extra.get("scheduler_kwargs", {})
+        lora = cfg.extra.get("lora_scale")
+        key = (adapter, weight, dtype, scheduler, dict(options), lora)
         if self._key != key:
             self._pipe = self._key = None
             pipe = StableDiffusionPipeline.from_pretrained(self.base_model_id, torch_dtype=dtype)
             pipe.load_ip_adapter(
                 adapter, subfolder="", weight_name=weight, image_encoder_folder=None
             )
+            if scheduler == "DDIM":
+                from diffusers import DDIMScheduler
+
+                pipe.scheduler = DDIMScheduler(**options)
+            if lora is not None:
+                pipe.set_adapters(["faceid_0"], adapter_weights=[float(lora)])
             self._pipe = pipe.to(self.device)
             self._key = key
         self._pipe.set_ip_adapter_scale(cfg.extra.get("adapter_scale", 1.0))

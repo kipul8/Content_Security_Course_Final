@@ -1,0 +1,62 @@
+# C 模块补充换脸评测。使用单独输出目录，先将已有保护图放入其 protected/ 下。
+# python -m src.evaluation.c_experiments attack --protocol configs/c/faceid_ddim.yaml --root outputs/c_ddim --attacks faceid_swap --modes default balanced --sweep
+# python -m src.evaluation.c_experiments attack --protocol configs/c/faceid_ddim.yaml --root outputs/c_ddim --attacks faceid_swap --methods void_guard --modes light strong --sweep
+# A 的两组仅使用 balanced。检测沿用正式评测的 buffalo_l 512，种子为 seed + 提示词序号。
+seed: 42
+image_size: 512
+dataset:
+  clean_faces_dir: data/clean_faces
+  num_identities: 6
+  images_per_identity: 6
+  single_image_eval_per_id: 2
+defenses_to_compare:
+- clean
+- photoguard
+- void
+- void_id
+- void_eot
+- void_guard
+social_channels:
+  clean:
+    type: identity
+  jpeg75:
+    type: jpeg
+    quality: 75
+  resize075:
+    type: resize
+    scale: 0.75
+  blur10:
+    type: gaussian_blur
+    kernel_size: 3
+    sigma: 1.0
+  social_combo:
+    type: combo
+    steps:
+    - type: resize
+      scale: 0.75
+    - type: jpeg
+      quality: 75
+attacks:
+  faceid_swap:
+    base_model_id: stable-diffusion-v1-5/stable-diffusion-v1-5
+    insightface_pack: buffalo_l
+    dtype: float16
+    num_inference_steps: 30
+    guidance_scale: 5.0
+    prompts:
+    - portrait photo of a person in a formal suit, studio lighting
+    - photo of a person sitting in a busy restaurant, realistic
+    - closeup portrait of a person at night under neon lights
+    adapter_id: h94/IP-Adapter-FaceID
+    weight_name: ip-adapter-faceid_sd15.bin
+    adapter_scale: 1.5
+    lora_scale: 0.7
+    scheduler: DDIM
+    scheduler_kwargs:
+      num_train_timesteps: 1000
+      beta_start: 0.00085
+      beta_end: 0.012
+      beta_schedule: scaled_linear
+      clip_sample: false
+      set_alpha_to_one: false
+      steps_offset: 1
